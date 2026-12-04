@@ -667,8 +667,12 @@ retry:
 		error = cs_audit_log(r);
 		/* Ignore out of memory during audit. */
 		r->failed_by_oom = false;
-		if (!error)
+		if (!error) {
+			/* First "allow" verdict must stop evulation */
+			if (r->result == CS_MATCHING_ALLOWED)
+				break
 			continue;
+		}
 		if (error == CS_RETRY_REQUEST)
 			goto retry;
 		break;

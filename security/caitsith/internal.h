@@ -16,6 +16,7 @@
 #include <linux/types.h>
 #include <linux/kernel.h>
 #include <linux/build_bug.h>
+#include <linux/bitops.h>
 #include <linux/string.h>
 #include <linux/mm.h>
 #include <linux/utime.h>
@@ -356,11 +357,12 @@ enum cs_group_id {
 } __packed;
 
 #define CS_TABLE_MAC(a)															\
+	a(CS_MAC_ANY,			"ANY")	  /* Pseudo-operation matching every MAC */ \
 	a(CS_MAC_EXECUTE,		"execute")											\
 	a(CS_MAC_READ, 			"read")												\
 	a(CS_MAC_MAP,			"map")												\
 	a(CS_MAC_MAP_ANON,		"map_anon")											\
-	a(CS_MAC_MAP_LOW,		"use_map_low")											\
+	a(CS_MAC_MAP_LOW,		"use_map_low")										\
 	a(CS_MAC_WRITE,			"write")											\
 	a(CS_MAC_APPEND,		"append")											\
 	a(CS_MAC_CREATE,		"create")											\
@@ -967,15 +969,16 @@ extern bool cs_policy_loaded;
 extern struct cs_domain_info cs_kernel_domain;
 extern struct cs_path_info cs_null_name;
 extern struct list_head cs_acl_list[CS_MAX_MAC_INDEX];
+extern struct cs_acl_info **cs_acl_blocks_array[CS_MAX_MAC_INDEX];
 extern struct list_head cs_condition_list;
 extern struct list_head cs_domain_list;
 extern struct list_head cs_group_list[CS_MAX_GROUP];
 extern struct list_head cs_name_list[CS_MAX_HASH];
-
 extern struct list_head cs_domain_attrs_list[CS_MAX_HASH];
-extern spinlock_t cs_domain_attrs_lock[CS_MAX_HASH]; 
-// TODO: cs_policy_lock -> cs_lock_global?
 
+extern spinlock_t cs_domain_attrs_lock[CS_MAX_HASH]; 
+
+// TODO: cs_policy_lock -> cs_lock_global?
 extern struct mutex cs_policy_lock;
 extern struct srcu_struct cs_ss;
 extern unsigned int cs_memory_used[CS_MAX_MEMORY_STAT];

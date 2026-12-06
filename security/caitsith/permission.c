@@ -591,6 +591,7 @@ static bool cs_number_matches_group(const unsigned long min,
 
 /**
  * cs_check_entry - Do permission check.
+ * Check acl itself.
  *
  * @r:   Pointer to "struct cs_request_info".
  * @ptr: Pointer to "struct cs_acl_info".
@@ -605,8 +606,63 @@ static bool cs_check_entry(struct cs_request_info *r,
 	return !ptr->is_deleted && cs_condition(r, ptr->cond);
 }
 
+
+/**
+ * cs_check_entry - Do permission check.
+ * Check entries of an acl block.
+ *
+ * @r:   Pointer to "struct cs_request_info".
+ * @ptr: Pointer to "struct cs_acl_info".
+ *
+ * Returns true on match, false otherwise.
+ *
+ * Caller holds cs_read_lock().
+ */
+static void cs_check_acl_block_entries(struct cs_request_info *r, struct cs_acl_info *ptr)  
+{  
+	struct cs_acl_info *ptr2;  
+  
+	r->matched_acl = ptr;  
+	r->audit = ptr->audit;  
+	r->result = CS_MATCHING_UNMATCHED; 
+	list_for_each_entry_srcu(ptr2, &ptr->acl_info_list, list, srcu_read_lock_held(&cs_ss))
+	{
+		r->transition_candidate = NULL;  
+		r->handler_path_candidate = NULL;
+		r->domain_attrs_count = 0;  
+		if (!cs_check_entry(r, ptr2)) {  
+			if (unlikely(r->failed_by_oom))  
+				return; /* r->result stays UNMATCHED; caller checks oom */  
+			continue;  
+		}  
+		if (ptr2->is_deny) {  
+			r->result = CS_MATCHING_DENIED;  
+			return;  
+		}  
+		r->result = CS_MATCHING_ALLOWED;  
+		/* Set the first matching domain transition entry. */  
+		if (r->transition_candidate && !r->transition)  
+			r->transition = r->transition_candidate;  
+		/* Set the first matching execute handler entry. */  
+		if (r->handler_path_candidate && !r->handler_path)  
+			r->handler_path = r->handler_path_candidate;  
+		// Set the first matching acl groups entry
+		// TODO: should be reworked like domains and execute handlers. we should set persistant field there and do allocation in cs_execute.
+		// XXX rnt those already the same? get() unites candidates and group_count acts as marker of presence.
+		if (r->domain_attrs_count && !r->domain_attrs) {
+			r->domain_attrs = cs_domain_attrs_get(r);
+			if (unlikely(!r->domain_attrs)) {
+				r->failed_by_oom = true;
+				return;
+			}
+		}
+		return;
+	}
+}  
+
 /**
  * cs_check_acl_list - Do permission check.
+ * Check acl blocks and their entries.
  *
  * @r: Pointer to "struct cs_request_info".
  *
@@ -614,69 +670,37 @@ static bool cs_check_entry(struct cs_request_info *r,
  *
  * Caller holds cs_read_lock().
  */
-static int cs_check_acl_list(struct cs_request_info *r)
-{
-	struct cs_acl_info *ptr;
-	int error = 0;
-	struct list_head * const list = &cs_acl_list[r->type];
+static int cs_check_acl_list(struct cs_request_info *r)  
+{  
+	struct cs_acl_info ** const arr =  
+		srcu_dereference(cs_acl_blocks_array[r->type], &cs_ss);  
+	int error = 0;  
+  
+	r->matched_acl = NULL;  
+	for (int i = 0; arr && arr[i]; i++)
+	{  
+		struct cs_acl_info *ptr = arr[i];  
+  
+retry:  
+		if (!cs_check_entry(r, ptr)) {  
+			if (unlikely(r->failed_by_oom))  
+				goto oom;  
+			continue;  
+		}  
+		cs_check_acl_block_entries(r, ptr);
+		if (unlikely(r->failed_by_oom))
+			goto oom;
 
-	r->matched_acl = NULL;
-	list_for_each_entry_srcu(ptr, list, list, srcu_read_lock_held(&cs_ss)) {
-		struct cs_acl_info *ptr2;
-retry:
-		if (!cs_check_entry(r, ptr)) {
-			if (unlikely(r->failed_by_oom))
-				goto oom;
-			continue;
-		}
-		r->matched_acl = ptr;
-		r->audit = ptr->audit;
-		r->result = CS_MATCHING_UNMATCHED;
-		list_for_each_entry_srcu(ptr2, &ptr->acl_info_list, list,
-					 srcu_read_lock_held(&cs_ss)) {
-			r->transition_candidate = NULL;
-			r->handler_path_candidate = NULL;
-			r->domain_attrs_count = 0;
-			if (!cs_check_entry(r, ptr2)) {
-				if (unlikely(r->failed_by_oom))
-					goto oom;
-				continue;
-			}
-			if (ptr2->is_deny) {
-				r->result = CS_MATCHING_DENIED;
-				break;
-			}
-			r->result = CS_MATCHING_ALLOWED;
-			/* Set the first matching domain transition entry. */
-			if (r->transition_candidate && !r->transition)
-				r->transition = r->transition_candidate;
-			/* Set the first matching execute handler entry. */
-			if (r->handler_path_candidate && !r->handler_path)
-				r->handler_path = r->handler_path_candidate;
-			// Set the first matching acl groups entry
-			// TODO: should be reworked like domains and execute handlers. we should set persistant field there and do allocation in cs_execute.
-			// XXX rnt those already the same? get() unites candidates and group_count acts as marker of presence.
-			if (r->domain_attrs_count && !r->domain_attrs) {
-				r->domain_attrs = cs_domain_attrs_get(r);
-				if (unlikely(!r->domain_attrs))
-					goto oom;
-			}
-			break;
-
-		}
-		error = cs_audit_log(r);
-		/* Ignore out of memory during audit. */
-		r->failed_by_oom = false;
-		if (!error) {
-			/* First "allow" verdict must stop evulation */
-			if (r->result == CS_MATCHING_ALLOWED)
-				break
-			continue;
-		}
-		if (error == CS_RETRY_REQUEST)
-			goto retry;
-		break;
-	}
+		error = cs_audit_log(r);  
+		r->failed_by_oom = false;  
+		if (error == CS_RETRY_REQUEST)  
+			goto retry;  
+		if (error)  
+			break;  
+		/* Always allow on first "allow" rule */
+		if (r->result == CS_MATCHING_ALLOWED)  
+			break;  
+	}  
 	return error;
 oom:
 	/*
@@ -686,11 +710,7 @@ oom:
 	 */
 	{
 		static unsigned long cs_last_oom;
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 19, 0)
-		unsigned long oom = get_seconds();
-#else
-		unsigned long oom = ktime_get_real_seconds();
-#endif
+		const unsigned long oom = ktime_get_real_seconds();
 
 		if (oom != cs_last_oom) {
 			cs_last_oom = oom;
@@ -702,6 +722,7 @@ oom:
 
 /**
  * cs_check_acl - Do permission check.
+ * Wrapper around "cs_check_acl_list()"
  *
  * @r:     Pointer to "struct cs_request_info".
  * @clear: True to cleanup @r before return, false otherwise.

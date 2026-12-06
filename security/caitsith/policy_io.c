@@ -53,6 +53,7 @@ static const char * const cs_memory_target2name[CS_MAX_MEMORY_TARGET] = {
 
 #define F(bit) (1ULL << bit)
 
+/* Fill every-MAC-is-ok mask from CS_TABLE_MAC */
 #define CS_ALL_OK_EXP(mac, __unused) F(mac) |
 #define CS_ALL_OK (CS_TABLE_MAC(CS_ALL_OK_EXP) 0ULL)
 
@@ -755,10 +756,16 @@ static void cs_print_ip(struct cs_io_buffer *head,
 /* Lock for protecting policy. */
 DEFINE_MUTEX(cs_policy_lock);
 
-/* TODO */
 /* The list for "struct cs_domain_attrs". */
 struct list_head cs_domain_attrs_list[CS_MAX_HASH];
+
+/* The list holding per-entry locks for "cs_domain_attrs_list" */
 spinlock_t cs_domain_attrs_lock[CS_MAX_HASH]; 
+
+// TODO
+/* NULL-terminated, sorted by priority */
+struct cs_acl_info **cs_acl_blocks_array[CS_MAX_MAC_INDEX];
+static unsigned long cs_acl_block_dirty_array[BITS_TO_LONGS(CS_MAX_MAC_INDEX)];
 
 /* Has /sbin/init started? */
 bool cs_policy_loaded;
@@ -1494,7 +1501,7 @@ static enum cs_conditions_index cs_parse_lefthand_try_pathattr(char *word, const
 	u8 slot = 0;
 	u64 avail = 0;
   
-	#define CS_TRY_PREFIX__(prefix_, slot_, avail_self_, avail_parent_)		\
+	#define CS_TryPrefix(prefix_, slot_, avail_self_, avail_parent_)	\
 		if (!strncmp(word, prefix_, sizeof(prefix_) - 1)) { 				\
 			attr = word + sizeof(prefix_) - 1;     							\
 			slot = (slot_);                      							\
@@ -1507,8 +1514,8 @@ static enum cs_conditions_index cs_parse_lefthand_try_pathattr(char *word, const
 			goto found;                          							\
 		}  
 
-	CS_TABLE_PATH_ATTR_PREFIX(CS_TRY_PREFIX__)
-	#undef CS_TRY_PREFIX__
+	CS_TABLE_PATH_ATTR_PREFIX(CS_TryPrefix)
+	#undef CS_TryPrefix
 
 	return CS_INVALID_CONDITION;
 
@@ -1516,7 +1523,7 @@ found:
 	if (!avail)
 		return CS_INVALID_CONDITION;
 
-	#define CS_TRY_ATTR__(idx_, attr_, type_, avail_self_, avail_parent_)			\
+	#define CS_TryAttr(idx_, attr_, type_, avail_self_, avail_parent_)		\
 		if (!strcmp(attr, attr_)) {                         						\
 			if (avail & (parent ? avail_parent_ : avail_self_)) {					\
 				tmp->type = type_; 													\
@@ -1524,8 +1531,8 @@ found:
 			}																		\
 		}
 
-	CS_TABLE_PATH_ATTR_FLAG(CS_TRY_ATTR__);
-	#undef CS_TRY_ATTR__
+	CS_TABLE_PATH_ATTR_FLAG(CS_TryAttr);
+	#undef CS_TryAttr
 
 	return CS_INVALID_CONDITION;
 }
@@ -2193,6 +2200,55 @@ static bool cs_select_acl(struct cs_io_buffer *head, const char *data)
 	return true;
 }
 
+static int cs_update_acl_rebuild_blocks(const enum cs_mac_index type)  
+{  
+  	/* count live entries in per-op list + ALL list */  
+	struct cs_acl_info *ptr;  
+	int n = 0; 	
+	list_for_each_entry(ptr, &cs_acl_list[type], list)  
+		if (!ptr->is_deleted) n++;  
+	list_for_each_entry(ptr, &cs_acl_list[CS_MAC_ANY], list)  
+		if (!ptr->is_deleted) n++;  
+  
+
+	#define CS_TryChooseNewEntry(New_entry, Mac, Next_entry)			\
+		struct cs_acl_info *New_entry = NULL;								\
+		if (Next_entry != &cs_acl_list[Mac]) {								\
+			New_entry = list_entry(Next_entry, struct cs_acl_info, list);	\
+			if (New_entry->is_deleted) {									\
+				Next_entry = Next_entry->next;								\
+				continue;													\
+			}																\
+		}																	
+
+	int i = 0;
+	struct list_head *pos = cs_acl_list[type].next;
+	struct list_head *apos = cs_acl_list[CS_MAC_ANY].next;
+	const struct cs_acl_info **new = kcalloc(n + 1, sizeof(*new), GFP_KERNEL);  
+	if (unlikely(!new))
+		return -ENOMEM;  
+	while (pos != &cs_acl_list[type] || apos != &cs_acl_list[CS_MAC_ANY]) {
+		CS_TryChooseNewEntry(a, type, pos);
+		CS_TryChooseNewEntry(b, CS_MAC_ANY, apos);
+
+		// Merge based on priority
+		if (a && (!b || a->priority <= b->priority)) {
+			new[i++] = a;
+			pos = pos->next;
+		} else if (b) {
+			new[i++] = b;
+			apos = apos->next;
+		}
+	}
+	#undef CS_TryChooseNewEntry
+  
+	const struct cs_acl_info **old = srcu_dereference(cs_acl_blocks_array[type], &cs_ss);  
+	rcu_assign_pointer(cs_acl_blocks_array[type], new);  
+	synchronize_srcu(&cs_ss); /* safe: caller holds cs_policy_lock */
+	kfree(old);
+	return 0;  
+}
+
 /**
  * cs_update_acl - Update "struct cs_acl_info" entry.
  *
@@ -2243,19 +2299,41 @@ static int cs_update_acl(struct list_head * const list,
 		break;
 	}
 	if (error && !is_delete) {
-		struct cs_acl_info *entry =
-			cs_commit_ok(&new_entry, sizeof(new_entry));
+		struct cs_acl_info *entry = cs_commit_ok(&new_entry, sizeof(new_entry));
 		if (entry) {
 			INIT_LIST_HEAD(&entry->acl_info_list);
 			list_add_tail_rcu(&entry->list, &ptr->list);
 			if (update)
 				head->w.acl = entry;
+			error = 0;
+
 		}
+	}
+	
+	/* Mark acl blocks dirty instead of always rebuilding acl block array */
+	if (!error && update)
+	{
+		if (head->w.acl_index == CS_MAC_ANY)
+			bitmap_fill(cs_acl_block_dirty_array, CS_MAX_MAC_INDEX);
+		else
+			set_bit(head->w.acl_index, cs_acl_block_dirty_array);
 	}
 	mutex_unlock(&cs_policy_lock);
 out:
 	cs_put_condition(new_entry.cond);
 	return error;
+}
+
+// must not run under cs_read_lock()
+static void cs_commit_acl_update(void)
+{
+	if (mutex_lock_killable(&cs_policy_lock)) 
+		return;
+	for (enum cs_mac_index mac = 0; mac < CS_MAX_MAC_INDEX; mac++) {
+		if (test_and_clear_bit(mac, cs_acl_block_dirty_array) && mac != CS_MAC_ANY)
+			cs_update_acl_rebuild_blocks(mac);
+	}
+	mutex_unlock(&cs_policy_lock);
 }
 
 /**
@@ -4427,6 +4505,8 @@ static ssize_t cs_write(struct file *file, const char __user *buf,
 
 out:
 	cs_read_unlock(idx);
+	if (head->type == CS_POLICY)
+		cs_commit_acl_update();
 	kfree(data);
 out_sem:
 	mutex_unlock(&head->io_sem);

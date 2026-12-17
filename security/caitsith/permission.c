@@ -673,7 +673,7 @@ static void cs_check_acl_block_entries(struct cs_request_info *r, struct cs_acl_
 static int cs_check_acl_list(struct cs_request_info *r)  
 {  
 	struct cs_acl_info ** const arr =  
-		srcu_dereference(cs_acl_blocks_array[r->type], &cs_ss);  
+		srcu_dereference(cs_acl_blocks_array[r->type], &cs_ss);
 	int error = 0;  
   
 	r->matched_acl = NULL;  
@@ -1854,7 +1854,7 @@ static inline int cs_mmap_file_shared_acl(const struct path path, const unsigned
  * @mprotect: Whether this operation is mprotect.
  * @shared: Whether this operation is shared mmap/mprotect.
  * @prot: Value of "prot=".
- * @vma_target: Value of "vma=".
+ * @vma_type: Value of "vma=".
  *
  * Returns 0 on success, negative value otherwise.
  */
@@ -1863,7 +1863,7 @@ static int cs_mmap_acl(const struct file *file,
 						const bool mprotect,
 						const bool shared,
 						const unsigned long prot,
-						const enum cs_memory_targets vma_target)
+						const enum cs_memory_types vma_type)
 {
 	int error = 0;
 	struct cs_request_info r = { };
@@ -1873,7 +1873,7 @@ static int cs_mmap_acl(const struct file *file,
 	r.param.i[0] = mprotect;
 	r.param.i[1] = prot;
 	// XXX i[] params are always zero-initialized (=0 matches), we cant yet make matching impossible.	
-	r.param.i[2] = vma_target; 
+	r.param.i[2] = vma_type; 
 
 	/* Anonymous mmap/mprotect */
 	if (!file) {
@@ -1881,6 +1881,7 @@ static int cs_mmap_acl(const struct file *file,
 		goto check;
 	}
 
+	/* File-backed mmap/mprotect */
 	const bool overlaying = (user_file_path != NULL);
 
 	const struct path user_path = overlaying ? *user_file_path : file->f_path;
@@ -1967,16 +1968,16 @@ static int cs_mmap_file_permission(const struct file *file, unsigned long prot, 
  */
 static int cs_file_mprotect_permission(const struct vm_area_struct *vma, const unsigned long reqprot __always_unused, const unsigned long prot)
 {
-	const bool adding_exec = (prot & PROT_EXEC) && !(vma->vm_flags & VM_EXEC);
+	const bool setting_exec = (prot & PROT_EXEC) && !(vma->vm_flags & VM_EXEC);
 
 	const struct file *file = vma->vm_file;
 	const struct path *user_file_path = NULL;
 
-	enum cs_memory_targets vma_target = CS_MEMORY_NONE;
+	enum cs_memory_types vma_type = CS_MEMORY_NONE;
 
 
 	/* 
-		Available values for vma_target:
+		Available values for vma_type:
 			file mprotect: CS_MEMORY_OTHER_COW
 			anonymous +X mprotect: CS_MEMORY_STACK, CS_MEMORY_HEAP
 			both: CS_MEMORY_OTHER
@@ -1986,30 +1987,32 @@ static int cs_file_mprotect_permission(const struct vm_area_struct *vma, const u
 		// XXX FMODE_BACKING is 6.7+
 		user_file_path = (file->f_mode & FMODE_BACKING) ? backing_file_user_path(file) : NULL;
 		
-		if (adding_exec) {
-			if (vma->anon_vma) vma_target = CS_MEMORY_OTHER_COW;
-			else vma_target = CS_MEMORY_OTHER;
+		if (setting_exec) {
+			if (vma->anon_vma)
+				vma_type = CS_MEMORY_OTHER_COW;
+			else
+				vma_type = CS_MEMORY_OTHER;
 		}
 	} else {
-		/* Only expose vma_target for anonymous mprotect on +X */
-		if (adding_exec) {
+		/* Only expose vma_type for anonymous mprotect on +X */
+		if (setting_exec) {
 			/*	
 				We're not using vm_is_initial_heap() because its broken on no-heap systems. 
 				See security/selinux/hooks.c for details 
 			*/
 			if (vma->vm_start >= vma->vm_mm->start_brk && vma->vm_end <= vma->vm_mm->brk)
-				vma_target = CS_MEMORY_HEAP;
+				vma_type = CS_MEMORY_HEAP;
 			// vma_is_* are 6.4+ helpers
 			else if (vma_is_initial_stack(vma) || vma_is_stack_for_current(vma))
-				vma_target = CS_MEMORY_STACK;
+				vma_type = CS_MEMORY_STACK;
 			else
-				vma_target = CS_MEMORY_OTHER;
+				vma_type = CS_MEMORY_OTHER;
 		}
 	}
 	
 	return cs_mmap_acl(file, user_file_path, true,
 						vma->vm_flags & VM_SHARED,
-						prot, vma_target);
+						prot, vma_type);
 }
 
 
@@ -3689,53 +3692,64 @@ void cs_get_attributes(struct cs_request_info *r)
 	r->obj.validate_done = true;
 }
 
-
+// TODO refactor
 static bool cs_check_path_xattr(struct cs_request_info *r, const u8 slot,
 			  const struct cs_path_info *name,
 			  const struct cs_group *group,
 			  const struct cs_path_info *value,
 			  const bool match) 
 {
-	const struct path *path = &r->obj.path[slot >> 1];
-	struct dentry *dentry = path->dentry;
-	struct inode *inode;
-	struct cs_path_info xval;
-	ssize_t len;
-	/* must be initialized so we can free it safely */
-	char *buf = NULL;
 	bool found = false;
 	bool fail = false;
+	
+	/* Check out-of-range slot, as in cs_cond2arg */
+	if (slot >= CS_MAX_PATH_STAT)
+		return false;
+	
+	const struct path *path = &r->obj.path[slot >> 1];
 
-	if (!dentry) goto out;
-	if (slot & 1) dentry = dget_parent(dentry);
-	inode = d_backing_inode(dentry);
-	if (!inode) goto dput;
+	struct dentry *dentry = path->dentry;
+	if (!dentry)
+		goto out;
+	if (slot & 1)
+		dentry = dget_parent(dentry);
+
+	struct inode *inode = d_backing_inode(dentry);
+	if (!inode)
+		goto dput;
 
 	/* 
 		Try medium-sized pre-allocated buffer and allocate required size 
 		if value wont fit, so we're doing 1 syscall instead of 2 in most cases.
 		kzalloc is used for medium buffer and kvzalloc is used when we need larger 
 	*/
-	buf = kzalloc(CS_PATH_XATTR_VALUE_PREALLOC_SIZE + 1, GFP_NOFS);
-	if (!buf) goto oom;
+	char *buf = kzalloc(CS_PATH_XATTR_VALUE_PREALLOC_SIZE + 1, GFP_NOFS);
+	if (!buf)
+		goto oom;
 
-	len = __vfs_getxattr(dentry, inode, name->name, buf, CS_PATH_XATTR_VALUE_PREALLOC_SIZE);
-	if (unlikely(len == -ERANGE)) {
+	ssize_t len = __vfs_getxattr(dentry, inode, name->name, buf, CS_PATH_XATTR_VALUE_PREALLOC_SIZE);
+	if (unlikely(len == -ERANGE))
+	{
 		const ssize_t size = __vfs_getxattr(dentry, inode, name->name, NULL, 0);
-		if (size < 0) goto free;
+		if (size < 0)
+			goto free;
 		// safe: buf is kzalloc'd at this point
 		kfree(buf);
 
-		// safe: SSIZE_MAX is larger then XATTR_SIZE_MAX(checked by FS handler) 
+		// SSIZE_MAX is always larger then XATTR_SIZE_MAX (checked by FS handler) 
 		buf = kvzalloc(size + 1, GFP_NOFS);
-		if (!buf) goto oom;
+		if (!buf)
+			goto oom;
 
 		len = __vfs_getxattr(dentry, inode, name->name, buf, size);
 	}
-	if (len<0) goto free;
+	if (len<0)
+		goto free;
 	buf[len] = '\0';
 
 	found = true;
+
+	struct cs_path_info xval;
 	xval.name = buf;
 	cs_fill_path_info(&xval);
 	if (!cs_path_matches_group_or_pattern(&xval, group, value, match))
@@ -3928,6 +3942,7 @@ not_single_value:
 		(*condp)++;
 		return true;
 	}
+
 	switch (cmd) {
 	case CS_COND_SARG0:
 		if (!r->param.s[0])
@@ -3947,11 +3962,7 @@ not_single_value:
 		break;
 	case CS_ENVP_ENTRY:
 	case CS_IMM_NAME_ENTRY:
-	// XXX: should we gate xattr matching with Kconfig option?
-	case CS_XATTR_ENTRY:
-	case CS_XATTR2_ENTRY:
-	case CS_XATTR_PARENT_ENTRY:
-	case CS_XATTR2_PARENT_ENTRY:
+	 CS_PATH_XATTR_ENTRIES:
 		arg->name = (*condp)->path;
 		(*condp)++;
 		break;
@@ -3973,6 +3984,7 @@ not_single_value:
 	default:
 		goto not_single_name;
 	}
+	
 	if (!arg->name)
 		return false;
 	arg->type = CS_ARG_TYPE_NAME;
@@ -4072,17 +4084,19 @@ not_single_name:
 	arg->value[0] = value;
 	return true;
 not_bitop:
+	const unsigned int cmd_path_attribute = cmd - CS_PATH_ATTRIBUTE_START;
+
 	arg->type = CS_ARG_TYPE_NUMBER;
 	if (!r->obj.path[0].dentry && !r->obj.path[1].dentry)
 		return false;
 	cs_get_attributes(r);
-	value = (cmd - CS_PATH_ATTRIBUTE_START) >> 4;
-	if (value > 3)
+	
+	value = cmd_path_attribute >> 4;
+	if (value >= CS_MAX_PATH_STAT) /* Guard against out-of-bounds slot XXX correct ? */
 		return false;
 	stat = &r->obj.stat[value];
-	if (!stat)
-		return false;
-	switch ((cmd - CS_PATH_ATTRIBUTE_START) & 0xF) {
+
+	switch (cmd_path_attribute & 0xF) {
 	case CS_PATH_ATTRIBUTE_UID:
 		value = from_kuid(&init_user_ns, stat->uid);
 		break;
@@ -4147,6 +4161,7 @@ static bool cs_condition(struct cs_request_info *r,
 		const bool match = !condp->is_not;
 
 		condp++;
+		condp += 2; /* left_name, right_name - writeback-only operands */
 		if (!cs_cond2arg(&left, left_op, &condp, r) ||
 		    !cs_cond2arg(&right, right_op, &condp, r))
 			/*
@@ -4204,8 +4219,7 @@ static bool cs_condition(struct cs_request_info *r,
 				     match))
 					continue;
 			} else if (cs_cond_is_path_xattr(left_op)) {
-					// arithmetics require XATTR_ entries to be declared in a parent-by-child and 1-by-2 order
-					if (cs_check_path_xattr(r, left_op - CS_XATTR_ENTRY, left.name, right.group, right.name, match))
+					if (cs_check_path_xattr(r, (left_op - CS_PATH_ATTRIBUTE_START) >> 4, left.name, right.group, right.name, match))
 						continue;
 			} else if (cs_path_matches_group_or_pattern
 				(left.name, right.group, right.name, match))

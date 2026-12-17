@@ -5,13 +5,15 @@
  *
  * Version: 0.2.16   2026/09/28
  */
-
+// TODO refactor macros and xattr methods
+// TODO: change macros to CamelCase
+// TODO: review data groups
 #include "internal.h"
 
 /***** SECTION1: Constants definition *****/
 
 /* Define this to enable debug mode. */
-/* #define DEBUG_CONDITION */
+/* #define DEBUG_CONDITION 1 */
 
 #ifdef DEBUG_CONDITION
 #define dprintk printk
@@ -28,10 +30,10 @@
 
 /* String table for grouping keywords. */
 static const char * const cs_group_name[CS_MAX_GROUP] = {
-	[CS_STRING_GROUP] = "string_group",
-	[CS_NUMBER_GROUP] = "number_group",
+	[CS_GROUP_STRING] = "string_group",
+	[CS_GROUP_NUMBER] = "number_group",
 #ifdef CONFIG_CAITSITH_NETWORK
-	[CS_IP_GROUP]     = "ip_group",
+	[CS_GROUP_IP]     = "ip_group",
 #endif
 };
 
@@ -42,339 +44,345 @@ static const char * const cs_memory_headers[CS_MAX_MEMORY_STAT] = {
 	[CS_MEMORY_QUERY]  = "query",
 };
 
-/* String table for map* memory targets */
-static const char * const cs_memory_target2name[CS_MAX_MEMORY_TARGET] = {
+/* String table for map* memory types */
+static const char * const cs_memory_type2name[] = {
 	[CS_MEMORY_NONE] = "0",
-	[CS_MEMORY_STACK] = "mem_stack",
-	[CS_MEMORY_HEAP] = "mem_heap",
+	[CS_MEMORY_STACK] = "stack",
+	[CS_MEMORY_HEAP] = "heap",
 	[CS_MEMORY_OTHER] = "mem",	
 	[CS_MEMORY_OTHER_COW] = "mem_cow",	
 };
 
-#define F(bit) (1ULL << bit)
+#define CS_TABLE_VAR(a)						\
+	a(CS_TYPE_VIRTUAL, CS_MAX_GROUP)	/*XXX*/ \
+	a(CS_TYPE_NUMBER, CS_GROUP_NUMBER)			\
+	a(CS_TYPE_STRING, CS_GROUP_STRING)			\
+	/*TODO deal with gate on network config XXX this breaks non-netword builds */	\
+	a(CS_TYPE_IPADDR, CS_GROUP_IP)	 			\
+	a(CS_TYPE_FILEPERM, CS_GROUP_NUMBER)		\
+	/* currently not supported but should be*/ 	\
+	a(CS_TYPE_FILETYPE, CS_MAX_GROUP)		\
+	a(CS_TYPE_MEMPERM, CS_GROUP_NUMBER)			\
+	/* currently not supported but should be */	\
+	a(CS_TYPE_MEMTYPE, CS_MAX_GROUP)			\
+	a(CS_TYPE_TASKTYPE, CS_MAX_GROUP)			\
+	a(CS_TYPE_ASSIGN, CS_MAX_GROUP)			\
 
-/* Fill every-MAC-is-ok mask from CS_TABLE_MAC */
-#define CS_ALL_OK_EXP(mac, __unused) F(mac) |
-#define CS_ALL_OK (CS_TABLE_MAC(CS_ALL_OK_EXP) 0ULL)
 
-#define CS_PATH_SELF_OK				\
-	(F(CS_MAC_EXECUTE) |			\
-	 F(CS_MAC_READ) |			\
-	 F(CS_MAC_MAP) |			\
-	 F(CS_MAC_WRITE) |			\
-	 F(CS_MAC_APPEND) |			\
-	 F(CS_MAC_UNLINK) |			\
-	 F(CS_MAC_GETATTR) |			\
-	 F(CS_MAC_RMDIR) |			\
-	 F(CS_MAC_TRUNCATE) |			\
-	 F(CS_MAC_CHMOD) |			\
-	 F(CS_MAC_CHOWN) |			\
-	 F(CS_MAC_CHGRP) |			\
-	 F(CS_MAC_IOCTL) |			\
-	 F(CS_MAC_CHROOT) |			\
-	 F(CS_MAC_UMOUNT) |			\
-	 F(CS_MAC_ENVIRON))
-
-#define CS_PATH_PARENT_OK			\
-	(F(CS_MAC_CREATE) |			\
-	 F(CS_MAC_MKDIR) |			\
-	 F(CS_MAC_MKFIFO) |			\
-	 F(CS_MAC_MKSOCK) |			\
-	 F(CS_MAC_SYMLINK) |			\
-	 F(CS_MAC_MKBLOCK) |			\
-	 F(CS_MAC_MKCHAR))
-
-#define CS_PATH_OK (CS_PATH_SELF_OK | CS_PATH_PARENT_OK)
-
-#define CS_RENAME_OR_LINK_OK (F(CS_MAC_LINK) | F(CS_MAC_RENAME))
-
-#define CS_EXECUTE_OR_ENVIRON_OK (F(CS_MAC_EXECUTE) | F(CS_MAC_ENVIRON))
-
-#define CS_MKDEV_OK (F(CS_MAC_MKBLOCK) | F(CS_MAC_MKCHAR))
-
-#define CS_PATH_PERM_OK				\
-	(F(CS_MAC_MKDIR) |			\
-	 F(CS_MAC_MKBLOCK) |			\
-	 F(CS_MAC_MKCHAR) |			\
-	 F(CS_MAC_MKFIFO) |			\
-	 F(CS_MAC_MKSOCK) |			\
-	 F(CS_MAC_CREATE) |			\
-	 F(CS_MAC_CHMOD))
-
-#define CS_IP_SOCKET_OK				\
-	(F(CS_MAC_INET_STREAM_BIND) |		\
-	 F(CS_MAC_INET_STREAM_LISTEN) |		\
-	 F(CS_MAC_INET_STREAM_CONNECT) |	\
-	 F(CS_MAC_INET_STREAM_ACCEPT) |		\
-	 F(CS_MAC_INET_DGRAM_BIND) |		\
-	 F(CS_MAC_INET_DGRAM_SEND) |		\
-	 F(CS_MAC_INET_DGRAM_RECV))
-
-#define CS_RAW_SOCKET_OK			\
-	(F(CS_MAC_INET_RAW_BIND) |		\
-	 F(CS_MAC_INET_RAW_SEND) |		\
-	 F(CS_MAC_INET_RAW_RECV))
-
-#define CS_INET_SOCKET_OK (CS_IP_SOCKET_OK | CS_RAW_SOCKET_OK)
-
-#define CS_UNIX_SOCKET_OK			\
-	(F(CS_MAC_UNIX_STREAM_BIND) |		\
-	 F(CS_MAC_UNIX_STREAM_LISTEN) |		\
-	 F(CS_MAC_UNIX_STREAM_CONNECT) |	\
-	 F(CS_MAC_UNIX_STREAM_ACCEPT) |		\
-	 F(CS_MAC_UNIX_DGRAM_BIND) |		\
-	 F(CS_MAC_UNIX_DGRAM_SEND) |		\
-	 F(CS_MAC_UNIX_DGRAM_RECV) |		\
-	 F(CS_MAC_UNIX_SEQPACKET_BIND) |	\
-	 F(CS_MAC_UNIX_SEQPACKET_LISTEN) |	\
-	 F(CS_MAC_UNIX_SEQPACKET_CONNECT) |	\
-	 F(CS_MAC_UNIX_SEQPACKET_ACCEPT))
-
+#define CS_VAR_TYPE_EXP(type, __unused) type,
 enum cs_var_type {
-	CS_TYPE_INVALID,
-	CS_TYPE_NUMBER,
-	CS_TYPE_STRING,
-	CS_TYPE_IPADDR,
-	CS_TYPE_FILEPERM,
-	CS_TYPE_FILETYPE,
-	CS_TYPE_TASKTYPE,
-	CS_TYPE_ASSIGN,
-} __packed;
+	CS_TABLE_VAR(CS_VAR_TYPE_EXP)
+} __packed;  
+#undef CS_VAR_TYPE_EXP
 
-/* String table for conditions. */  
-static const struct {  
-	const char * const keyword;  
-	const enum cs_var_type left_type;  
-	const enum cs_var_type right_type;  
-	const enum cs_conditions_index cmd;  
-	const u64 available;  
-} cs_conditions[] = {  
-	/* attrbute keys */  
-	{ "prot", 					CS_TYPE_FILEPERM, CS_TYPE_FILEPERM, 
-	  CS_COND_NARG1,			F(CS_MAC_MAP) | F(CS_MAC_MAP_ANON) },  
-	{ "vma",					CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_COND_NARG2,            F(CS_MAC_MAP_ANON) | F(CS_MAC_MAP) },  
-	{ "addr",					CS_TYPE_NUMBER, 	CS_TYPE_NUMBER,  
-	  CS_COND_NARG0,			F(CS_MAC_MAP_LOW) },  
-	{ "addr",                    CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_COND_SARG0,            CS_UNIX_SOCKET_OK },  
-	{ "argc",                    CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_EXEC_ARGC,             CS_EXECUTE_OR_ENVIRON_OK },  
-	{ "cmd",                     CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_COND_NARG0,            F(CS_MAC_IOCTL) | F(CS_MAC_PTRACE) },  
-	{ "data",                    CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_COND_SARG3,            F(CS_MAC_MOUNT) },  
-	{ "dev_major",               CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_COND_NARG1,            CS_MKDEV_OK },  
-	{ "dev_minor",               CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_COND_NARG2,            CS_MKDEV_OK },  
-	{ "domain",                  CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_COND_SARG0,  
-	  F(CS_MAC_PTRACE) | F(CS_MAC_MANUAL_DOMAIN_TRANSITION) },  
-	{ "envc",                    CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_EXEC_ENVC,             CS_EXECUTE_OR_ENVIRON_OK },  
-	{ "exec",                    CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_COND_SARG1,            CS_EXECUTE_OR_ENVIRON_OK },  
-	{ "new_root",                CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_COND_SARG0,            F(CS_MAC_PIVOT_ROOT) },  
-	{ "new_path",                CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_COND_SARG1,            CS_RENAME_OR_LINK_OK },  
-	{ "old_path",                CS_TYPE_STRING,    CS_TYPE_STRING,  
-	  CS_COND_SARG0,            CS_RENAME_OR_LINK_OK },  
-	{ "source",                  CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_COND_SARG0,            F(CS_MAC_MOUNT) },  
-	{ "target",                  CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_COND_SARG1,            F(CS_MAC_MOUNT) | F(CS_MAC_SYMLINK) | F(CS_MAC_MAP) },  
-	{ "flags",                   CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_COND_NARG0,            F(CS_MAC_MOUNT) | F(CS_MAC_UMOUNT) },  
-	{ "fstype",                  CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_COND_SARG2,            F(CS_MAC_MOUNT) },  
-	{ "gid",                     CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_COND_NARG0,            F(CS_MAC_CHGRP) },  
-	{ "handler",                 CS_TYPE_ASSIGN,   CS_TYPE_INVALID,  
-	  CS_HANDLER_PATH,          F(CS_MAC_EXECUTE) },  
-	{ "ip",                      CS_TYPE_IPADDR,   CS_TYPE_INVALID,  
-	  CS_COND_IPARG,            CS_INET_SOCKET_OK },  
-	{ "name",                    CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_COND_SARG2,            F(CS_MAC_ENVIRON) },  
-	{ "path",                    CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_COND_SARG0,            CS_PATH_OK },  
-	{ "perm",                    CS_TYPE_FILEPERM, CS_TYPE_FILEPERM,  
-	  CS_COND_NARG0,            CS_PATH_PERM_OK },  
-	{ "port",                    CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_COND_NARG0,            CS_IP_SOCKET_OK },  
-	{ "proto",                   CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_COND_NARG0,            CS_RAW_SOCKET_OK },  
-	{ "put_old",                 CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_COND_SARG1,            F(CS_MAC_PIVOT_ROOT) },  
-	{ "sig",                     CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_COND_NARG0,            F(CS_MAC_SIGNAL) },  
-	{ "task.domain",             CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_SELF_DOMAIN,           CS_ALL_OK },  
-	// TODO: rename CS_ACL_GROUP and others accordingly  
-	{ "task.domain_attr", CS_TYPE_STRING, CS_TYPE_STRING,  
-	   CS_SELF_DOMAIN_ATTR, CS_ALL_OK },  
-	{ "task.egid",               CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_SELF_EGID,             CS_ALL_OK },  
-	{ "task.euid",               CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_SELF_EUID,             CS_ALL_OK },  
-	{ "task.exe",                CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_SELF_EXE,              CS_ALL_OK },  
-	{ "task.fsgid",              CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_SELF_FSGID,            CS_ALL_OK },  
-	{ "task.fsuid",              CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_SELF_FSUID,            CS_ALL_OK },  
-	{ "task.gid",                CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_SELF_GID,              CS_ALL_OK },  
-	{ "task.pid",                CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_SELF_PID,              CS_ALL_OK },  
-	{ "task.ppid",               CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_SELF_PPID,             CS_ALL_OK },  
-	{ "task.sgid",               CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_SELF_SGID,             CS_ALL_OK },  
-	{ "task.suid",               CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_SELF_SUID,             CS_ALL_OK },  
-	{ "task.type",               CS_TYPE_TASKTYPE, CS_TYPE_INVALID,  
-	  CS_TASK_TYPE,             CS_ALL_OK },  
-	{ "task.uid",                CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_SELF_UID,              CS_ALL_OK },  
-	{ "trans",              CS_TYPE_ASSIGN,   CS_TYPE_INVALID,  
-	  CS_TRANSIT_DOMAIN,  
-	  F(CS_MAC_EXECUTE) | F(CS_MAC_AUTO_DOMAIN_TRANSITION) |  
-	  CS_INET_SOCKET_OK | CS_UNIX_SOCKET_OK },  
-	{ "trans_attr", 			 CS_TYPE_ASSIGN, CS_TYPE_INVALID,
-	  CS_TRANSIT_DOMAIN_ATTR,
-	  F(CS_MAC_EXECUTE) | F(CS_MAC_AUTO_DOMAIN_TRANSITION) |  
-	  CS_INET_SOCKET_OK | CS_UNIX_SOCKET_OK },  
-	{ "uid",                     CS_TYPE_NUMBER,   CS_TYPE_NUMBER,  
-	  CS_COND_NARG0,            F(CS_MAC_CHOWN) },  
-	{ "value",                   CS_TYPE_STRING,   CS_TYPE_STRING,  
-	  CS_COND_SARG3,            F(CS_MAC_ENVIRON) },  
+#define CS_VAR_TYPE2GROUP_EXP(type, group) [type] = group,
+static const enum cs_group_id cs_var_type2group[] = {
+	CS_TABLE_VAR(CS_VAR_TYPE2GROUP_EXP)
+};
+#undef CS_VAR_TYPE2GROUP_EXP
+
+/* Forward-declarations */
+struct cs_cond_tmp;
+static u8 cs_cond_parse_xattr(char *rest, struct cs_cond_tmp *tmp);
+static u8 cs_cond_parse_argv(char *rest, struct cs_cond_tmp *tmp);
+static u8 cs_cond_parse_envp(char *rest, struct cs_cond_tmp *tmp);
+
+struct cs_cond_key {  
+	const char *name;  
+	enum cs_var_type type;			/* CS_TYPE_VIRTUAL = no bare form */  
+	u8 cmd;							/* self cmd, or attr base if children XXX was cs_conditions_index */  
+	const struct cs_cond_key *children;	/* NULL-terminated; NULL = target key */  
+	u8 (*parser)(char *word_rest, struct cs_cond_tmp *tmp);
+};  
   
-	/* attrbute values  (left_type == CS_TYPE_INVALID) */  
-	{ "prot_read",				 CS_TYPE_INVALID, CS_TYPE_FILEPERM,
-	  CS_MEMPROT_READ, 			CS_ALL_OK },  
-	{ "prot_write", 			 CS_TYPE_INVALID, CS_TYPE_FILEPERM,
-	  CS_MEMPROT_WRITE, 		CS_ALL_OK },  
-	{ "prot_exec", 				 CS_TYPE_INVALID, CS_TYPE_FILEPERM,
-	  CS_MEMPROT_EXEC,			CS_ALL_OK },  
-	{ "mem_stack", 				 CS_TYPE_INVALID, CS_TYPE_NUMBER,
-	  	CS_MEMTARG_STACK, 		CS_ALL_OK },  
-	{ "mem_heap", 				 CS_TYPE_INVALID, CS_TYPE_NUMBER,
-	  CS_MEMTARG_HEAP, 			CS_ALL_OK },  
-	{ "mem", 					 CS_TYPE_INVALID, CS_TYPE_NUMBER,
-	  CS_MEMTARG_OTHER, 		CS_ALL_OK },  
-	{ "mem_cow", 				 CS_TYPE_INVALID, CS_TYPE_NUMBER,
-	  CS_MEMTARG_OTHER_COW, 	CS_ALL_OK },  
-	{ "block",                   CS_TYPE_INVALID,  CS_TYPE_FILETYPE,  
-	  CS_OBJ_IS_BLOCK_DEV,      CS_ALL_OK },  
-	{ "char",                    CS_TYPE_INVALID,  CS_TYPE_FILETYPE,  
-	  CS_OBJ_IS_CHAR_DEV,       CS_ALL_OK },  
-	{ "directory",               CS_TYPE_INVALID,  CS_TYPE_FILETYPE,  
-	  CS_OBJ_IS_DIRECTORY,      CS_ALL_OK },  
-	{ "execute_handler",         CS_TYPE_INVALID,  CS_TYPE_TASKTYPE,  
-	  CS_TASK_EXECUTE_HANDLER,  CS_ALL_OK },  
-	{ "fifo",                    CS_TYPE_INVALID,  CS_TYPE_FILETYPE,  
-	  CS_OBJ_IS_FIFO,           CS_ALL_OK },  
-	{ "file",                    CS_TYPE_INVALID,  CS_TYPE_FILETYPE,  
-	  CS_OBJ_IS_FILE,           CS_ALL_OK },  
-	{ "group_execute",           CS_TYPE_INVALID,  CS_TYPE_FILEPERM,  
-	  CS_MODE_GROUP_EXECUTE,    CS_ALL_OK },  
-	{ "group_read",              CS_TYPE_INVALID,  CS_TYPE_FILEPERM,  
-	  CS_MODE_GROUP_READ,       CS_ALL_OK },  
-	{ "group_write",             CS_TYPE_INVALID,  CS_TYPE_FILEPERM,  
-	  CS_MODE_GROUP_WRITE,      CS_ALL_OK },  
-	{ "others_execute",          CS_TYPE_INVALID,  CS_TYPE_FILEPERM,  
-	  CS_MODE_OTHERS_EXECUTE,   CS_ALL_OK },  
-	{ "others_read",             CS_TYPE_INVALID,  CS_TYPE_FILEPERM,  
-	  CS_MODE_OTHERS_READ,      CS_ALL_OK },  
-	{ "others_write",            CS_TYPE_INVALID,  CS_TYPE_FILEPERM,  
-	  CS_MODE_OTHERS_WRITE,     CS_ALL_OK },  
-	{ "owner_execute",           CS_TYPE_INVALID,  CS_TYPE_FILEPERM,  
-	  CS_MODE_OWNER_EXECUTE,    CS_ALL_OK },  
-	{ "owner_read",              CS_TYPE_INVALID,  CS_TYPE_FILEPERM,  
-	  CS_MODE_OWNER_READ,       CS_ALL_OK },  
-	{ "owner_write",             CS_TYPE_INVALID,  CS_TYPE_FILEPERM,  
-	  CS_MODE_OWNER_WRITE,      CS_ALL_OK },  
-	{ "setgid",                  CS_TYPE_INVALID,  CS_TYPE_FILEPERM,  
-	  CS_MODE_SETGID,           CS_ALL_OK },  
-	{ "setuid",                  CS_TYPE_INVALID,  CS_TYPE_FILEPERM,  
-	  CS_MODE_SETUID,           CS_ALL_OK },  
-	{ "socket",                  CS_TYPE_INVALID,  CS_TYPE_FILETYPE,  
-	  CS_OBJ_IS_SOCKET,         CS_ALL_OK },  
-	{ "sticky",                  CS_TYPE_INVALID,  CS_TYPE_FILEPERM,  
-	  CS_MODE_STICKY,           CS_ALL_OK },  
-	{ "symlink",                 CS_TYPE_INVALID,  CS_TYPE_FILETYPE,  
-	  CS_OBJ_IS_SYMLINK,        CS_ALL_OK },  
+struct cs_cond_value {  
+	const char *name;  
+	u8 cmd; /*XXX was cs_conditions_index */
+};  
+  
+#define CS_KEYS(...) (struct cs_cond_key[]){ __VA_ARGS__, { NULL } }  
+#define CS_COND_VALUES(...) (struct cs_cond_value[]){ __VA_ARGS__, { NULL } }  
+
+#define CS_KEY_DYN(word, type, parser) { word, type, 0, NULL, parser }
+
+/* object with a valid bare form: emits self row + object row */  
+#define CS_KEY_OBJ(word, type, idx, offset, attrs) { word, type, idx }, { word, CS_TYPE_VIRTUAL, offset, attrs }
+  
+/* object with no bare form (e.g. "path.parent") */  
+#define CS_KEY_OBJ_VIRT(word, offset, attrs) { word, CS_TYPE_VIRTUAL, offset, attrs }
+
+/* Types without special values can have no entry */
+static const struct cs_cond_value * const cs_cond_values[] = {  
+	[CS_TYPE_FILETYPE] = CS_COND_VALUES
+	(  
+		{ "block",     CS_OBJ_IS_BLOCK_DEV },  
+		{ "char",      CS_OBJ_IS_CHAR_DEV },  
+		{ "directory", CS_OBJ_IS_DIRECTORY },  
+		{ "fifo",      CS_OBJ_IS_FIFO },  
+		{ "file",      CS_OBJ_IS_FILE },  
+		{ "socket",    CS_OBJ_IS_SOCKET },  
+		{ "symlink",   CS_OBJ_IS_SYMLINK }
+	),  
+	[CS_TYPE_FILEPERM] = CS_COND_VALUES
+	(
+		{ "owner_read",     CS_MODE_OWNER_READ },  
+		{ "owner_write",    CS_MODE_OWNER_WRITE },  
+		{ "owner_execute",  CS_MODE_OWNER_EXECUTE },  
+		{ "group_read",     CS_MODE_GROUP_READ },  
+		{ "group_write",    CS_MODE_GROUP_WRITE },  
+		{ "group_execute",  CS_MODE_GROUP_EXECUTE },  
+		{ "others_read",    CS_MODE_OTHERS_READ },  
+		{ "others_write",   CS_MODE_OTHERS_WRITE },  
+		{ "others_execute", CS_MODE_OTHERS_EXECUTE },  
+		{ "setuid",         CS_MODE_SETUID },  
+		{ "setgid",         CS_MODE_SETGID },  
+		{ "sticky",         CS_MODE_STICKY }
+	),
+	[CS_TYPE_MEMPERM] = CS_COND_VALUES
+	(
+		{ "read",      CS_MEMPROT_READ },  
+		{ "write",     CS_MEMPROT_WRITE },  
+		{ "exec",      CS_MEMPROT_EXEC }
+	), 
+	[CS_TYPE_MEMTYPE] = CS_COND_VALUES
+	(
+		/* Must be kept in sync with cs_memory_type2name */
+		{ "stack", CS_MEMORY_STACK },  
+		{ "heap",  CS_MEMORY_HEAP },  
+		{ "mem",       CS_MEMORY_OTHER },  
+		{ "mem_cow",   CS_MEMORY_OTHER_COW }
+	),
+	[CS_TYPE_TASKTYPE] = CS_COND_VALUES
+	(
+		{ "execute_handler", CS_TASK_EXECUTE_HANDLER }
+	),  
+	/* STRING, IPADDR, ASSIGN: no named values — literals only */  
 };
 
-#define CS_PATH_ATTR_OK_BUT(ok, but) (ok & ~(but))  
-#define CS_PATH_ATTR_OK(ok_for) (ok_for |CS_RENAME_OR_LINK_OK | F(CS_MAC_PIVOT_ROOT) | F(CS_MAC_MOUNT) | F(CS_MAC_MAP))
+/* attr cmds must stay < 16 — bits 4-5 of the packed index encode  
+ * parent/slot via the object key's base */  
+static const struct cs_cond_key * const cs_path_attrs = CS_KEYS (
+	{ "ino",    CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_INO },
+	{ "major",  CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_MAJOR },
+	{ "minor",  CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_MINOR },
+	{ "dev_major",  CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_DEV_MAJOR },
+	{ "dev_minor",  CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_DEV_MINOR },
+	{ "perm",   CS_TYPE_FILEPERM, CS_PATH_ATTRIBUTE_PERM },
+	{ "type",   CS_TYPE_FILETYPE, CS_PATH_ATTRIBUTE_TYPE },
+	{ "uid",    CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_UID },
+	{ "gid",    CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_GID },
+	{ "fsmagic", CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_FSMAGIC },
+	CS_KEY_DYN("xattr[\"", CS_TYPE_STRING, cs_cond_parse_xattr)
+);
 
-#define CS_PATH_ATTR_SELF_OK CS_PATH_ATTR_OK(CS_PATH_SELF_OK)
-#define CS_PATH_ATTR_PARENT_OK CS_PATH_ATTR_OK(CS_PATH_OK)
+/* children for MACs that also get .parent — same attrs + parent node.  
+ * parent's cmd = 16 (parent bit); its children reuse cs_path_attrs. */  
+static const struct cs_cond_key * const cs_path_children_attrs = CS_KEYS (
+	{ "ino",    CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_INO },
+	{ "major",  CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_MAJOR },
+	{ "minor",  CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_MINOR },
+	{ "dev_major",  CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_DEV_MAJOR },
+	{ "dev_minor",  CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_DEV_MINOR },
+	{ "perm",   CS_TYPE_FILEPERM, CS_PATH_ATTRIBUTE_PERM },
+	{ "type",   CS_TYPE_FILETYPE, CS_PATH_ATTRIBUTE_TYPE },
+	{ "uid",    CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_UID },
+	{ "gid",    CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_GID },
+	{ "fsmagic", CS_TYPE_NUMBER,   CS_PATH_ATTRIBUTE_FSMAGIC },
+	CS_KEY_DYN("xattr[\"", CS_TYPE_STRING, cs_cond_parse_xattr),
+	CS_KEY_OBJ_VIRT("parent", 16, cs_path_attrs)
+);
+  
+static const struct cs_cond_key * const cs_keys_global = CS_KEYS (
+	CS_KEY_OBJ_VIRT("task", 0, CS_KEYS (
+		{ "domain", CS_TYPE_STRING,   CS_SELF_DOMAIN },
+		{ "domain_attr", CS_TYPE_STRING,   CS_SELF_DOMAIN_ATTR },
+		{ "gid",    CS_TYPE_NUMBER,   CS_SELF_GID },
+		{ "uid",    CS_TYPE_NUMBER,   CS_SELF_UID },
+		{ "egid",   CS_TYPE_NUMBER,   CS_SELF_EGID },
+		{ "euid",   CS_TYPE_NUMBER,   CS_SELF_EUID },
+		{ "sgid",   CS_TYPE_NUMBER,   CS_SELF_SGID },
+		{ "suid",   CS_TYPE_NUMBER,   CS_SELF_SUID },
+		{ "fsgid",  CS_TYPE_NUMBER,   CS_SELF_FSGID },
+		{ "fsuid",  CS_TYPE_NUMBER,   CS_SELF_FSUID },
+		{ "pid",    CS_TYPE_NUMBER,   CS_SELF_PID },
+		{ "ppid",   CS_TYPE_NUMBER,   CS_SELF_PPID },
+		{ "exe",    CS_TYPE_STRING,   CS_SELF_EXE },
+		{ "type",   CS_TYPE_TASKTYPE, CS_TASK_TYPE }
+	))
+);
 
-#define CS_PATH_ATTR_SELF_OK_BUT(but) CS_PATH_ATTR_OK_BUT(CS_PATH_ATTR_SELF_OK, but)
+#define CS_KEYS_PATH_SELF \
+	CS_KEY_OBJ("path", CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0, cs_path_attrs)
 
-/* prefix, path slot, avail_self, avail_parent */
-#define CS_TABLE_PATH_ATTR_PREFIX(a, ...)															\
-	a("path.",     0,  CS_PATH_SELF_OK, CS_PATH_OK, ##__VA_ARGS__)										\
-	a("exec.",     32, CS_EXECUTE_OR_ENVIRON_OK, CS_EXECUTE_OR_ENVIRON_OK, ##__VA_ARGS__)				\
-	a("old_path.", 0,  CS_RENAME_OR_LINK_OK, CS_RENAME_OR_LINK_OK, ##__VA_ARGS__)						\
-	a("new_path.", 32, F(CS_MAC_RENAME), CS_RENAME_OR_LINK_OK, ##__VA_ARGS__)							\
-	a("source.",   0,  F(CS_MAC_MOUNT), F(CS_MAC_MOUNT), ##__VA_ARGS__)									\
-	a("new_root.", 0,  F(CS_MAC_PIVOT_ROOT), F(CS_MAC_PIVOT_ROOT), ##__VA_ARGS__)						\
-	a("put_old.",  32, F(CS_MAC_PIVOT_ROOT), F(CS_MAC_PIVOT_ROOT), ##__VA_ARGS__)						\
-	a("target.",   32, F(CS_MAC_MOUNT)|F(CS_MAC_MAP), F(CS_MAC_MOUNT)|F(CS_MAC_MAP), ##__VA_ARGS__)
+#define CS_KEYS_PATH_PARENT \
+	CS_KEY_OBJ("path", CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0, cs_path_children_attrs)
+
+#define CS_KEYS_PATH_PERM \
+	{ "perm", CS_TYPE_FILEPERM, CS_COND_NARG0 }
+
+/* CS_EXECUTE_OR_ENVIRON_OK */  
+#define CS_KEYS_EXECUTE_ENVIRON \
+	{ "argc", CS_TYPE_NUMBER, CS_EXEC_ARGC }, \
+	{ "envc", CS_TYPE_NUMBER, CS_EXEC_ENVC }, \
+	CS_KEY_DYN("argv[", CS_TYPE_NUMBER, cs_cond_parse_argv), \
+	CS_KEY_DYN("envp[\"", CS_TYPE_STRING, cs_cond_parse_envp), \
+	CS_KEY_OBJ("exec", CS_TYPE_STRING, CS_COND_SARG1, CS_PATH_ATTRIBUTE_START + 32, cs_path_attrs)
+
+#define CS_KEYS_TRANSIT \
+	{ "trans",      CS_TYPE_ASSIGN, CS_TRANSIT_DOMAIN }, \
+	{ "trans_attr", CS_TYPE_ASSIGN, CS_TRANSIT_DOMAIN_ATTR }
+
+/* Not the same as dev_(major,minor) in path.dev_(major,minor) */
+#define CS_KEYS_MKDEV \
+	CS_KEYS_PATH_PARENT, CS_KEYS_PATH_PERM, \
+	{ "new_major", CS_TYPE_NUMBER, CS_COND_NARG1 }, \
+	{ "new_minor", CS_TYPE_NUMBER, CS_COND_NARG2 }
+
+#define CS_KEYS_MEM	\
+	{ "prot", CS_TYPE_MEMPERM, CS_COND_NARG1 }, \
+	{ "vma",  CS_TYPE_MEMTYPE,   CS_COND_NARG2 }
+
+#define CS_KEYS_MOUNTS \
+	{ "flags",  CS_TYPE_NUMBER, CS_COND_NARG0 }
+
+#define CS_KEYS_INET \
+	CS_KEYS_TRANSIT, \
+	{ "ip",   CS_TYPE_IPADDR, CS_COND_NARG0 }, \
+	{ "port", CS_TYPE_NUMBER, CS_COND_NARG1 }
+  
+
+#define CS_KEYS_INET_RAW \
+	CS_KEYS_INET, \
+	{ "proto", CS_TYPE_NUMBER, CS_COND_NARG0 }
+
+#define CS_KEYS_UNIX \
+	CS_KEYS_TRANSIT, \
+	{ "addr", CS_TYPE_STRING, CS_COND_SARG0 }
+
+/* We're decaring size so not-listed MACs are NULL-initialized, preventing OOB */
+static const struct cs_cond_key * const cs_keys_by_mac[CS_MAX_MAC_INDEX] = {
+	/* CS_PATH_SELF_OK */
+	[CS_MAC_READ]    = CS_KEYS(CS_KEYS_PATH_SELF),
+	[CS_MAC_WRITE]   = CS_KEYS(CS_KEYS_PATH_SELF),
+	[CS_MAC_APPEND]  = CS_KEYS(CS_KEYS_PATH_SELF),
+	[CS_MAC_UNLINK]  = CS_KEYS(CS_KEYS_PATH_SELF),
+	[CS_MAC_GETATTR] = CS_KEYS(CS_KEYS_PATH_SELF),
+	[CS_MAC_RMDIR]   = CS_KEYS(CS_KEYS_PATH_SELF),
+	[CS_MAC_TRUNCATE]= CS_KEYS(CS_KEYS_PATH_SELF),
+	[CS_MAC_CHROOT]  = CS_KEYS(CS_KEYS_PATH_SELF),
+	[CS_MAC_UMOUNT]  = CS_KEYS(CS_KEYS_PATH_SELF, CS_KEYS_MOUNTS),
+	[CS_MAC_CHMOD]   = CS_KEYS(CS_KEYS_PATH_SELF, CS_KEYS_PATH_PERM),
+	[CS_MAC_CHOWN]   = CS_KEYS(CS_KEYS_PATH_SELF,
+		{ "uid", CS_TYPE_NUMBER, CS_COND_NARG0 }
+	),
+	[CS_MAC_CHGRP]   = CS_KEYS (
+		CS_KEYS_PATH_SELF,
+		{ "gid", CS_TYPE_NUMBER, CS_COND_NARG0 }
+	),
+	[CS_MAC_IOCTL]   = CS_KEYS (
+		CS_KEYS_PATH_SELF,
+		{ "cmd", CS_TYPE_NUMBER, CS_COND_NARG0 }
+	),
 
 
-/* */
-#define CS_PATH_ATTR_PREFIXES_ENTRY_EXP(prefix, slot, avail_self, avail_parent,		Mac, Path_num, Parent)	\
-	slot >> 5 == Path_num && (Parent ? avail_parent : avail_self) & F(Mac) ? prefix :  
+	/* CS_PATH_PARENT_OK */
+	[CS_MAC_MKBLOCK] = CS_KEYS (
+		CS_KEYS_MKDEV
+	),
+	[CS_MAC_MKCHAR]  = CS_KEYS (
+		CS_KEYS_MKDEV
+	),
+	[CS_MAC_SYMLINK] = CS_KEYS (
+		CS_KEYS_PATH_PARENT,
+		{ "target", CS_TYPE_STRING, CS_COND_SARG1 }
+	),
+	[CS_MAC_CREATE]  = CS_KEYS(CS_KEYS_PATH_PARENT, CS_KEYS_PATH_PERM),
+	[CS_MAC_MKDIR]   = CS_KEYS(CS_KEYS_PATH_PARENT, CS_KEYS_PATH_PERM),
+	[CS_MAC_MKFIFO]  = CS_KEYS(CS_KEYS_PATH_PARENT, CS_KEYS_PATH_PERM),
+	[CS_MAC_MKSOCK]  = CS_KEYS(CS_KEYS_PATH_PARENT, CS_KEYS_PATH_PERM),
 
+	/* EXECUTE / ENVIRON */
+	[CS_MAC_EXECUTE] = CS_KEYS (
+		CS_KEYS_PATH_SELF, CS_KEYS_EXECUTE_ENVIRON, CS_KEYS_TRANSIT,
+		{ "handler", CS_TYPE_ASSIGN, CS_HANDLER_PATH }
+	),
+	[CS_MAC_ENVIRON] = CS_KEYS (
+		CS_KEYS_PATH_SELF, CS_KEYS_EXECUTE_ENVIRON, CS_KEYS_TRANSIT,
+		{ "name",  CS_TYPE_STRING, CS_COND_SARG2 },
+		{ "value",  CS_TYPE_STRING, CS_COND_SARG3 }
+	),
 
+	/* RENAME / LINK */
+	[CS_MAC_RENAME] = CS_KEYS (
+		CS_KEY_OBJ("old_path", CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0,  cs_path_children_attrs),
+		CS_KEY_OBJ("new_path", CS_TYPE_STRING, CS_COND_SARG1, CS_PATH_ATTRIBUTE_START + 32, cs_path_children_attrs)
+	),
+	[CS_MAC_LINK] = CS_KEYS (
+		CS_KEY_OBJ("old_path", CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0,  cs_path_children_attrs),
+		CS_KEY_OBJ("new_path", CS_TYPE_STRING, CS_COND_SARG1, CS_PATH_ATTRIBUTE_START + 32, cs_path_children_attrs)
+	),
 
-#define CS_PATH_ATTR_PREFIXES_ENTRY(Mac, Path_num, Parent) CS_TABLE_PATH_ATTR_PREFIX(CS_PATH_ATTR_PREFIXES_ENTRY_EXP, Mac, Path_num, Parent) NULL
-	
-#define CS_PATH_ATTR_PREFIXES_ROW(mac, __unused)													\
-	[mac] = {																							\
-		{ CS_PATH_ATTR_PREFIXES_ENTRY(mac, 0, false), CS_PATH_ATTR_PREFIXES_ENTRY(mac, 0, true) },		\
-		{ CS_PATH_ATTR_PREFIXES_ENTRY(mac, 1, false), CS_PATH_ATTR_PREFIXES_ENTRY(mac, 1, true) }		\
-	},
+	/* MOUNT / PIVOT_ROOT */
+	[CS_MAC_MOUNT] = CS_KEYS (
+		CS_KEYS_MOUNTS,
+		CS_KEY_OBJ("source", CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0,  cs_path_children_attrs),
+		CS_KEY_OBJ("target", CS_TYPE_STRING, CS_COND_SARG1, CS_PATH_ATTRIBUTE_START + 32, cs_path_children_attrs),
+		{ "fstype", CS_TYPE_STRING, CS_COND_SARG2 },
+		{ "data", CS_TYPE_STRING, CS_COND_SARG3 }
+	),
+	[CS_MAC_PIVOT_ROOT] = CS_KEYS (
+		CS_KEY_OBJ("new_root", CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0,  cs_path_children_attrs),
+		CS_KEY_OBJ("put_old",  CS_TYPE_STRING, CS_COND_SARG1, CS_PATH_ATTRIBUTE_START + 32, cs_path_children_attrs)
+	),
 
-/* */
-static const char * const cs_path_attr_prefixes[CS_MAX_MAC_INDEX][2][2] = {
-	CS_TABLE_MAC(CS_PATH_ATTR_PREFIXES_ROW)
+	/* MAP family */
+	[CS_MAC_MAP] = CS_KEYS (
+		CS_KEYS_PATH_SELF, CS_KEYS_MEM,
+		{ "target", CS_TYPE_STRING, CS_COND_SARG1 }
+	),
+	[CS_MAC_MAP_LOW]  = CS_KEYS (
+		{ "addr", CS_TYPE_NUMBER, CS_COND_NARG0 }
+	),
+	[CS_MAC_MAP_ANON] = CS_KEYS(CS_KEYS_MEM),
+
+	/* misc */
+	[CS_MAC_PTRACE] = CS_KEYS (
+		{ "cmd", CS_TYPE_NUMBER, CS_COND_NARG0 },
+		{ "domain", CS_TYPE_STRING, CS_COND_SARG0 }
+	),
+	[CS_MAC_SIGNAL] = CS_KEYS(
+		{ "sig", CS_TYPE_NUMBER, CS_COND_NARG0 }
+	),
+	[CS_MAC_MANUAL_DOMAIN_TRANSITION] = CS_KEYS(
+		{ "domain", CS_TYPE_STRING, CS_COND_SARG0 }
+	),
+	[CS_MAC_AUTO_DOMAIN_TRANSITION] = CS_KEYS(CS_KEYS_TRANSIT),
+
+	/* sockets */
+	[CS_MAC_INET_RAW_BIND] = CS_KEYS(CS_KEYS_INET_RAW),
+	[CS_MAC_INET_RAW_SEND] = CS_KEYS(CS_KEYS_INET_RAW),
+	[CS_MAC_INET_RAW_RECV] = CS_KEYS(CS_KEYS_INET_RAW),
+
+	[CS_MAC_INET_STREAM_BIND]    = CS_KEYS(CS_KEYS_INET),
+	[CS_MAC_INET_STREAM_LISTEN]  = CS_KEYS(CS_KEYS_INET),
+	[CS_MAC_INET_STREAM_CONNECT] = CS_KEYS(CS_KEYS_INET),
+	[CS_MAC_INET_STREAM_ACCEPT]  = CS_KEYS(CS_KEYS_INET),
+	[CS_MAC_INET_DGRAM_BIND]     = CS_KEYS(CS_KEYS_INET),
+	[CS_MAC_INET_DGRAM_SEND]     = CS_KEYS(CS_KEYS_INET),
+	[CS_MAC_INET_DGRAM_RECV]     = CS_KEYS(CS_KEYS_INET),
+
+	[CS_MAC_UNIX_STREAM_BIND]       = CS_KEYS(CS_KEYS_UNIX),
+	[CS_MAC_UNIX_STREAM_LISTEN]     = CS_KEYS(CS_KEYS_UNIX),
+	[CS_MAC_UNIX_STREAM_CONNECT]    = CS_KEYS(CS_KEYS_UNIX),
+	[CS_MAC_UNIX_STREAM_ACCEPT]     = CS_KEYS(CS_KEYS_UNIX),
+	[CS_MAC_UNIX_DGRAM_BIND]        = CS_KEYS(CS_KEYS_UNIX),
+	[CS_MAC_UNIX_DGRAM_SEND]        = CS_KEYS(CS_KEYS_UNIX),
+	[CS_MAC_UNIX_DGRAM_RECV]        = CS_KEYS(CS_KEYS_UNIX),
+	[CS_MAC_UNIX_SEQPACKET_BIND]    = CS_KEYS(CS_KEYS_UNIX),
+	[CS_MAC_UNIX_SEQPACKET_LISTEN]  = CS_KEYS(CS_KEYS_UNIX),
+	[CS_MAC_UNIX_SEQPACKET_CONNECT] = CS_KEYS(CS_KEYS_UNIX),
+	[CS_MAC_UNIX_SEQPACKET_ACCEPT]  = CS_KEYS(CS_KEYS_UNIX),
 };
-
-#undef CS_PATH_ATTR_PREFIXES_ROW
-#undef CS_PATH_ATTR_PREFIXES_ENTRY
-#undef CS_PATH_ATTR_PREFIXES_ENTRY_EXP
-
-
-/* index, attr, type, avail_self, avail_parent */  
-#define CS_TABLE_PATH_ATTR_FLAG(a)																						\
-	a(CS_PATH_ATTRIBUTE_TYPE, "type", CS_TYPE_FILETYPE, CS_PATH_ATTR_SELF_OK, 0)										\
-	a(CS_PATH_ATTRIBUTE_UID, "uid", CS_TYPE_NUMBER, CS_PATH_ATTR_SELF_OK, CS_PATH_ATTR_PARENT_OK)						\
-	a(CS_PATH_ATTRIBUTE_GID, "gid", CS_TYPE_NUMBER, CS_PATH_ATTR_SELF_OK, CS_PATH_ATTR_PARENT_OK)						\
-	a(CS_PATH_ATTRIBUTE_INO, "ino", CS_TYPE_NUMBER, CS_PATH_ATTR_SELF_OK, CS_PATH_ATTR_PARENT_OK)						\
-	a(CS_PATH_ATTRIBUTE_MAJOR, "major", CS_TYPE_NUMBER, CS_PATH_ATTR_SELF_OK, CS_PATH_ATTR_PARENT_OK)					\
-	a(CS_PATH_ATTRIBUTE_MINOR, "minor", CS_TYPE_NUMBER, CS_PATH_ATTR_SELF_OK, CS_PATH_ATTR_PARENT_OK)					\
-	a(CS_PATH_ATTRIBUTE_PERM, "perm", CS_TYPE_FILEPERM, CS_PATH_ATTR_SELF_OK, CS_PATH_ATTR_PARENT_OK)					\
-	a(CS_PATH_ATTRIBUTE_FSMAGIC,   "fsmagic",   CS_TYPE_NUMBER, CS_PATH_ATTR_SELF_OK, CS_PATH_ATTR_PARENT_OK)			\
-	a(CS_PATH_ATTRIBUTE_DEV_MAJOR, "dev_major", CS_TYPE_NUMBER, CS_PATH_ATTR_SELF_OK, 0)	\
-	a(CS_PATH_ATTRIBUTE_DEV_MINOR, "dev_minor", CS_TYPE_NUMBER, CS_PATH_ATTR_SELF_OK, 0)
-
-
-/* */
-#define CS_PATH_ATTRS_ROW(idx, attr, __unused_a, __unused_b, __unused_c) [idx] = attr,
-
-static const char * const cs_path_attrs[CS_MAX_PATH_ATTRIBUTE] = {
-	CS_TABLE_PATH_ATTR_FLAG(CS_PATH_ATTRS_ROW)
-};
-
-#undef CS_PATH_ATTRS_ROW
-
 
 /***** SECTION2: Structure definition *****/
 
@@ -405,16 +413,19 @@ struct cs_log {
 struct cs_cond_tmp {
 	enum cs_conditions_index left;
 	enum cs_conditions_index right;
+	const struct cs_path_info *left_name;
+	const struct cs_path_info *right_name;
 	bool is_not;
 	u8 radix;
+	struct {
+		unsigned long num;
+		const struct cs_path_info *name;
+	} payload;
 	enum cs_var_type type;
 	struct cs_group *group;
 	const struct cs_path_info *path;
 	struct in6_addr ipv6[2];
 	unsigned long value[2];
-	unsigned long argv;
-	const struct cs_path_info *envp;
-	const struct cs_path_info *path_xattr;
 };
 
 /***** SECTION3: Prototype definition section *****/
@@ -690,16 +701,9 @@ static char *ip6_compressed_string(char *p, const char *addr)
  *
  * Returns nothing.
  */
-static void cs_print_ipv4(struct cs_io_buffer *head, const u32 *ip)
+static inline void cs_print_ipv4(struct cs_io_buffer *head, const u32 *ip)
 {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 32)
 	cs_io_printf(head, "%pI4", ip);
-#else
-	char addr[sizeof("255.255.255.255")];
-
-	ip4_string(addr, (const u8 *) ip);
-	cs_io_printf(head, "%s", addr);
-#endif
 }
 
 /**
@@ -710,17 +714,10 @@ static void cs_print_ipv4(struct cs_io_buffer *head, const u32 *ip)
  *
  * Returns nothing.
  */
-static void cs_print_ipv6(struct cs_io_buffer *head,
+static inline void cs_print_ipv6(struct cs_io_buffer *head,
 			  const struct in6_addr *ip)
 {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 32)
 	cs_io_printf(head, "%pI6c", ip);
-#else
-	char addr[sizeof("xxxx:xxxx:xxxx:xxxx:xxxx:xxxx:255.255.255.255")];
-
-	ip6_compressed_string(addr, (const u8 *) ip);
-	cs_io_printf(head, "%s", addr);
-#endif
 }
 
 /**
@@ -931,11 +928,8 @@ static const struct cs_path_info *cs_get_name(const char *name)
 	if (!name)
 		return NULL;
 	len = strlen(name) + 1;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 8, 0)
 	hash = full_name_hash(NULL, name, len - 1);
-#else
-	hash = full_name_hash((const unsigned char *) name, len - 1);
-#endif
+
 	head = &cs_name_list[hash_long(hash, CS_HASH_BITS)];
 	if (mutex_lock_killable(&cs_policy_lock))
 		return NULL;
@@ -1401,178 +1395,59 @@ static enum cs_conditions_index cs_parse_ipaddr(char *address,
 #endif
 
 
+/* envp, xattr: `rest` ends up being mutated on OOM. Fine now, cause OOM stops all the chain */
 
-struct cs_xattr_prefix {
-	const char *prefix;
-	enum cs_conditions_index self_idx;
-	enum cs_conditions_index parent_idx;
-	u64 available_self;
-	u64 available_parent;
-};
-
-
-/* 
-	source.xattr[] is only useful for device-backed mounts(will always match as 
-	undefined for tmpfs, procfs, etc.), bind mounts and move mounts.
-*/
-static const struct cs_xattr_prefix cs_xattr_prefixes[] = {  
-	{ "path.",     CS_XATTR_ENTRY,  CS_XATTR_PARENT_ENTRY,  CS_PATH_SELF_OK, CS_PATH_PARENT_OK },  
-	{ "exec.",     CS_XATTR2_ENTRY,  CS_XATTR2_PARENT_ENTRY,  CS_EXECUTE_OR_ENVIRON_OK, CS_EXECUTE_OR_ENVIRON_OK },  
-	{ "old_path.", CS_XATTR_ENTRY,  CS_XATTR_PARENT_ENTRY,  CS_RENAME_OR_LINK_OK, CS_RENAME_OR_LINK_OK },  
-	{ "new_path.", CS_XATTR2_ENTRY, CS_XATTR2_PARENT_ENTRY, F(CS_MAC_RENAME), CS_RENAME_OR_LINK_OK },  
-	{ "source.",   CS_XATTR_ENTRY,  CS_XATTR_PARENT_ENTRY,  F(CS_MAC_MOUNT), F(CS_MAC_MOUNT) },  
-	{ "target.",   CS_XATTR2_ENTRY,  CS_XATTR2_PARENT_ENTRY,  F(CS_MAC_MOUNT), F(CS_MAC_MOUNT) },  
-	{ "new_root.", CS_XATTR_ENTRY, CS_XATTR_PARENT_ENTRY, F(CS_MAC_PIVOT_ROOT), F(CS_MAC_PIVOT_ROOT) },  
-	{ "put_old.",  CS_XATTR2_ENTRY,  CS_XATTR2_PARENT_ENTRY,  F(CS_MAC_PIVOT_ROOT), F(CS_MAC_PIVOT_ROOT) },  
-};  
-
-
-static enum cs_conditions_index cs_parse_lefthand_try_xattr(char *word, const enum cs_mac_index mac, struct cs_cond_tmp *tmp){
-
-	for (unsigned int i=0; i < ARRAY_SIZE(cs_xattr_prefixes); i++){
-		const struct cs_xattr_prefix *p = &cs_xattr_prefixes[i];
-		const size_t p_len = strlen(p->prefix);
-		bool parent = false;
-		char *rest;
-
-		if (strncmp(word, p->prefix, p_len)) continue;
-
-		rest = word + p_len;
-		if (!strncmp(rest, "parent.xattr[\"", 14)){
-			rest += 14;
-			parent = true;
-		} else if (!strncmp(rest, "xattr[\"", 7)){
-			rest += 7;
-		} else continue;
-		
-		const u64 avail = parent ? p->available_parent : p->available_self;
-		if (!(avail & F(mac))) 
-			break;
-			
-		const size_t rest_l = strlen(rest);
-		if (rest_l <= 2)
-			break;
-
-		const size_t name_l = rest_l - 2;
-		if (strcmp(rest + name_l, "\"]")) break;
-		if (name_l > XATTR_NAME_MAX) break;
-		
-		// XXX we probably should restore characters cut to *word
-		rest[name_l] = '\0';
-		tmp->path_xattr = cs_get_name(rest);
-		if (!tmp->path_xattr) 
-			break;
-		tmp->type = CS_TYPE_STRING;
-
-		
-		return parent ? p->parent_idx : p->self_idx;
-	}
-	return CS_INVALID_CONDITION;
-}
-
-// TODO docs
-static const char *cs_print_path_xattr_prefix(const enum cs_mac_index mac, const enum cs_conditions_index idx){
-	const bool is_parent = (idx == CS_XATTR_PARENT_ENTRY ||
-							idx == CS_XATTR2_PARENT_ENTRY);
+static u8 cs_cond_parse_envp(char *rest, struct cs_cond_tmp *tmp)
+{
+	const size_t rest_len = strlen(rest);
+	if (rest_len < 3)
+		return CS_INVALID_CONDITION;
 	
-	for (unsigned int i=0; i < ARRAY_SIZE(cs_xattr_prefixes); i++){
-		const struct cs_xattr_prefix *p = &cs_xattr_prefixes[i];
-		const u64 avail = is_parent	? p->available_parent 
-									: p->available_self;
+	char *end = rest + rest_len - 2;
 
-		if (!(avail & F(mac))) 
-			continue;
-		if (p->self_idx == idx || p->parent_idx == idx)
-			return p->prefix;
-	}
-
-	return "unknown"; /* This should not happen. */
-}
-
-
-
-
-
-
-static enum cs_conditions_index cs_parse_lefthand_try_pathattr(char *word, const enum cs_mac_index mac, struct cs_cond_tmp *tmp)  
-{  
-	const char *attr = NULL;
-	bool parent = false;
-	u8 slot = 0;
-	u64 avail = 0;
-  
-	#define CS_TryPrefix(prefix_, slot_, avail_self_, avail_parent_)	\
-		if (!strncmp(word, prefix_, sizeof(prefix_) - 1)) { 				\
-			attr = word + sizeof(prefix_) - 1;     							\
-			slot = (slot_);                      							\
-			if (!strncmp(attr, "parent.", 7)) {								\
-				attr += 7;                 									\
-				parent = true;            									\
-				avail = (avail_parent_) & F(mac);  							\
-			}                                    							\
-			else avail = (avail_self_) & F(mac);							\
-			goto found;                          							\
-		}  
-
-	CS_TABLE_PATH_ATTR_PREFIX(CS_TryPrefix)
-	#undef CS_TryPrefix
-
-	return CS_INVALID_CONDITION;
-
-found:
-	if (!avail)
+	if (strcmp(end, "\"]"))
+		return CS_INVALID_CONDITION;
+	*end = '\0';
+	tmp->payload.name = cs_get_name(rest);
+	if (!tmp->payload.name)
 		return CS_INVALID_CONDITION;
 
-	#define CS_TryAttr(idx_, attr_, type_, avail_self_, avail_parent_)		\
-		if (!strcmp(attr, attr_)) {                         						\
-			if (avail & (parent ? avail_parent_ : avail_self_)) {					\
-				tmp->type = type_; 													\
-				return CS_PATH_ATTRIBUTE_START + slot + (parent ? 16 : 0) + idx_;	\
-			}																		\
-		}
-
-	CS_TABLE_PATH_ATTR_FLAG(CS_TryAttr);
-	#undef CS_TryAttr
-
-	return CS_INVALID_CONDITION;
+	return CS_ENVP_ENTRY;
 }
 
-
-static void cs_print_path_attr(struct cs_io_buffer *head, const enum cs_mac_index mac, const enum cs_conditions_index idx)  
-{  
-	const u8 attr_idx = idx - CS_PATH_ATTRIBUTE_START;  
-	const u8 is_parent = (attr_idx >> 4) & 1;
-	const u8 path_slot = attr_idx >> 5;
-	
-	const char *prefix = cs_path_attr_prefixes[mac][path_slot][is_parent];  
-
-	const u8 attr = attr_idx & 0xF;
-  
-	if (!prefix) {  
-		cs_set_string(head, "unknown"); /* This should not happen */  
-		return;  
-	}  
-	cs_set_string(head, prefix);  
-	if (is_parent)  
-		cs_set_string(head, "parent.");  
-	cs_set_string(head, cs_path_attrs[attr]);
+static u8 cs_cond_parse_argv(char *rest, struct cs_cond_tmp *tmp)
+{
+	if (cs_parse_ulong(&tmp->payload.num, &rest) != CS_VALUE_TYPE_DECIMAL ||
+	    strcmp(rest, "]"))
+		return CS_INVALID_CONDITION;
+	return CS_ARGV_ENTRY;
 }
 
+static u8 cs_cond_parse_xattr(char *rest, struct cs_cond_tmp *tmp)
+{
+	const size_t rest_len = strlen(rest);
+	if (rest_len < 3)
+		return CS_INVALID_CONDITION;
 
+	char *end = rest + rest_len - 2;
 
+	if (strcmp(end, "\"]"))
+		return CS_INVALID_CONDITION;
+	*end = '\0';
+	tmp->payload.name = cs_get_name(rest);
+	if (!tmp->payload.name)
+		return CS_INVALID_CONDITION;
 
+	return CS_PATH_ATTRIBUTE_XATTR;
+}
 
-
-
-
-
-
-// TODO docs
+// XXX deprecated naming also maybe get rid pof this helper
 static inline int cs_print_map_prot(const int ret, char *buf, int len, const unsigned long prot)
 {
 	/* We'll fail after previous snprintf() */
 	if (ret >= len || ret < 0) return ret;
 
+	// TODO review
 	char *r = "prot!=prot_read";
 	char *w = "prot!=prot_write";
 	char *x = "prot!=prot_exec";
@@ -1587,62 +1462,101 @@ static inline int cs_print_map_prot(const int ret, char *buf, int len, const uns
 	return ret + snprintf(buf + ret, len - ret, " %s %s %s", r, w, x);
 }
 
-static inline const char *cs_print_map_vma(const enum cs_memory_targets vma_target)
+static bool cs_mac_has_key(const enum cs_mac_index type, const enum cs_conditions_index cmd)  
+{  
+	const struct cs_cond_key *key;    
+	for (key = cs_keys_by_mac[type]; key && key->name; key++)  
+		if (key->cmd == cmd)  
+			return true;  
+	return false;  
+}
+
+/* XXX
+ * Resolve a dot-separated key path such as "a.b.c" by walking the
+ * children arrays of each key.
+ *
+ * On a match, *matched_key is set to the matching node and *base is
+ * increased by the base values along the path.
+ *
+ * Dynamic keys (those with a parser) match by prefix. The parser
+ * consumes the rest of the word and returns the condition index.
+ */
+static bool cs_find_key_r(char *word, const struct cs_cond_key *keys,
+			  const struct cs_cond_key **prev_matched_key,
+			  enum cs_conditions_index *cmd,
+			  struct cs_cond_tmp *tmp)
 {
+	const struct cs_cond_key *key;
+	char *dot = strchr(word, '.');
 
-	if (vma_target >= CS_MAX_MEMORY_TARGET || vma_target < 0)
-		return "unknown"; /* This should not happen. */
+	/* Key part for static keys (payload may contain dots) */
+	const size_t word_key_len = dot ? (size_t)(dot - word) : strlen(word);
 
-	return cs_memory_target2name[vma_target];
+	for (key = keys; key && key->name; key++)
+	{
+		/* Dynamic keys: compare the beggining of the full word as payload may contain dots */
+		if (key->parser) {
+			const size_t key_len = strlen(key->name);
+			if (strncmp(key->name, word, key_len))
+				continue;
+
+			const u8 condition = key->parser(word + key_len, tmp);
+			if (condition == CS_INVALID_CONDITION)
+				return false;
+
+			*prev_matched_key = key;
+			*cmd += condition;
+			return true;
+		}
+
+		/* Static keys: compare word's current key part */
+		if (strncmp(key->name, word, word_key_len) || key->name[word_key_len] != '\0')
+			continue;
+
+		if (!dot) {
+			*prev_matched_key = key;
+			*cmd += key->cmd;
+			return true;
+		}
+
+		/* Object keys: handle recursively */
+		if (key->children &&
+		    cs_find_key_r(dot + 1, key->children, prev_matched_key, cmd, tmp)) {
+			*cmd += key->cmd;
+			return true;
+		}
+		/* Let later rows match */
+	}
+
+	return false;
 }
-
-static inline const char *cs_print_map_mprotect_hint(const bool mprotect) {
-	char *hint = "";
-	if (mprotect) hint = " (mprotect)";
-	return hint;
-}
-
 
 
 /**
  * cs_parse_lefthand - Parse special lefthand conditions.
  *
  * @word: Keyword to search.
- * @mac:  One of values in "enum cs_mac_index".
+ * @mac:  One of the values in "enum cs_mac_index".
  * @tmp:  Pointer to "struct cs_cond_tmp".
  *
- * Returns one of values in "enum cs_conditions_index".
+ * Returns one of the values in "enum cs_conditions_index".
  */
-static enum cs_conditions_index cs_parse_lefthand
-(char *word, const enum cs_mac_index mac, struct cs_cond_tmp *tmp)
+static enum cs_conditions_index cs_parse_lefthand(char *word,
+						  const enum cs_mac_index mac,
+						  struct cs_cond_tmp *tmp)
 {
-	
+	enum cs_conditions_index base = 0;
+	const struct cs_cond_key *matched_key = NULL;
 
-	if (mac == CS_MAC_EXECUTE || mac == CS_MAC_ENVIRON) {
-		tmp->type = CS_TYPE_STRING;
-		if (!strncmp(word, "argv[", 5)) {
-			word += 5;
-			if (cs_parse_ulong(&tmp->argv, &word) ==
-			    CS_VALUE_TYPE_DECIMAL && !strcmp(word, "]"))
-				return CS_ARGV_ENTRY;
-		} else if (!strncmp(word, "envp[\"", 6)) {
-			char *end = word + strlen(word) - 2;
+	if (!cs_find_key_r(word, cs_keys_by_mac[mac], &matched_key, &base, tmp) &&
+	    !cs_find_key_r(word, cs_keys_global, &matched_key, &base, tmp))
+		return CS_INVALID_CONDITION;
 
-			if (!strcmp(end, "\"]")) {
-				*end = '\0';
-				tmp->envp = cs_get_name(word + 6);
-				if (tmp->envp)
-					return CS_ENVP_ENTRY;
-			}
-		}
-	}
+	if (matched_key->type == CS_TYPE_VIRTUAL)
+		return CS_INVALID_CONDITION;
 
-	enum cs_conditions_index ret = cs_parse_lefthand_try_xattr(word, mac, tmp);
-	if (ret != CS_INVALID_CONDITION)
-		return ret;
-	
-	
-	return cs_parse_lefthand_try_pathattr(word, mac, tmp);
+	tmp->type = matched_key->type;
+	return base;	/* base already includes matched_key->cmd */
 }
 
 /**
@@ -1654,13 +1568,13 @@ static enum cs_conditions_index cs_parse_lefthand
  *
  * Returns one of values in "enum cs_conditions_index".
  */
-static enum cs_conditions_index cs_parse_righthand
-(char *word, struct cs_io_buffer *head, struct cs_cond_tmp *tmp)
+static enum cs_conditions_index cs_parse_righthand (char *word, struct cs_io_buffer *head, struct cs_cond_tmp *tmp)
 {
 	const enum cs_var_type type = tmp->type;
 
 	dprintk(KERN_WARNING "%u: tmp->left=%u type=%u\n",
 		__LINE__, tmp->left, type);
+
 	if (type == CS_TYPE_ASSIGN) {
 		if (tmp->is_not)
 			goto out;
@@ -1672,17 +1586,8 @@ static enum cs_conditions_index cs_parse_righthand
 		goto out;
 	}
 	if (word[0] == '@' && word[1]) {
-		enum cs_group_id g;
-
-		if (type == CS_TYPE_NUMBER || type == CS_TYPE_FILEPERM)
-			g = CS_NUMBER_GROUP;
-		else if (type == CS_TYPE_STRING)
-			g = CS_STRING_GROUP;
-#ifdef CONFIG_CAITSITH_NETWORK
-		else if (type == CS_TYPE_IPADDR)
-			g = CS_IP_GROUP;
-#endif
-		else
+		const enum cs_group_id g = cs_var_type2group[type]; // each type is mapped to it's group
+		if (g >= CS_MAX_GROUP)
 			goto out;
 		head->w.data = word + 1;
 		tmp->group = cs_get_group(head, g);
@@ -1690,7 +1595,9 @@ static enum cs_conditions_index cs_parse_righthand
 			return CS_IMM_GROUP;
 		goto out;
 	}
-	if (type == CS_TYPE_NUMBER || type == CS_TYPE_FILEPERM) {
+	switch (cs_var_type2group[type]) {
+	// TODO what happens with radix and whats it ?
+	case CS_GROUP_NUMBER:
 		tmp->radix = cs_parse_values(word, tmp->value);
 		if (tmp->radix == CS_VALUE_TYPE_INVALID)
 			goto out;
@@ -1698,8 +1605,7 @@ static enum cs_conditions_index cs_parse_righthand
 			return CS_IMM_NUMBER_ENTRY2;
 		else
 			return CS_IMM_NUMBER_ENTRY1;
-	}
-	if (type == CS_TYPE_STRING) {
+	case CS_GROUP_STRING:
 		dprintk(KERN_WARNING "%u: word='%s'\n", __LINE__, word);
 		if (!strcmp(word, "NULL"))
 			goto null_word;
@@ -1708,48 +1614,20 @@ static enum cs_conditions_index cs_parse_righthand
 			tmp->path);
 		if (tmp->path)
 			return CS_IMM_NAME_ENTRY;
-		goto out;
-	}
+		goto out;		
 #ifdef CONFIG_CAITSITH_NETWORK
-	if (type == CS_TYPE_IPADDR)
+	case CS_GROUP_IP:
 		return cs_parse_ipaddr(word, tmp->ipv6);
 #endif
+	default:
+		goto out;
+	}
 out:
 	dprintk(KERN_WARNING "%u: righthand failed\n", __LINE__);
 	return CS_INVALID_CONDITION;
 null_word:
 	tmp->path = &cs_null_name;
 	return CS_IMM_NAME_ENTRY;
-}
-
-/**
- * cs_condindex - Get condition's index.
- *
- * @word: Name of condition.
- * @mac:  One of values in "enum cs_mac_index".
- * @tmp:  Pointer to "struct cs_cond_tmp".
- * @left: True if lefthand part, false otherwise.
- *
- * Returns one of values in "enum cs_condition_index".
- */
-static enum cs_conditions_index cs_condindex(const char *word,
-					     const enum cs_mac_index mac,
-					     struct cs_cond_tmp *tmp,
-					     const bool lefthand)
-{
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(cs_conditions); i++) {
-		if (!(cs_conditions[i].available & F(mac)) ||
-		    strcmp(cs_conditions[i].keyword, word))
-			continue;
-		tmp->type = lefthand ? cs_conditions[i].left_type :
-			cs_conditions[i].right_type;
-		if (tmp->type != CS_TYPE_INVALID)
-			return cs_conditions[i].cmd;
-		break;
-	}
-	return CS_INVALID_CONDITION;
 }
 
 /**
@@ -1768,8 +1646,6 @@ static bool cs_parse_cond(struct cs_cond_tmp *tmp,
 	const enum cs_mac_index mac = head->w.acl_index;
 	enum cs_var_type type = CS_TYPE_STRING;
 
-	dprintk(KERN_WARNING "%u: type=%u word='%s'\n",
-		__LINE__, mac, left);
 	right = strchr(left, '=');
 	if (!right || right == left)
 		return false;
@@ -1777,30 +1653,45 @@ static bool cs_parse_cond(struct cs_cond_tmp *tmp,
 	tmp->is_not = (*(right - 2) == '!');
 	if (tmp->is_not)
 		*(right - 2) = '\0';
+
 	if (!*left || !*right)
 		return false;
-	tmp->left = cs_condindex(left, mac, tmp, true);
-	dprintk(KERN_WARNING "%u: tmp->left=%u\n", __LINE__, tmp->left);
-	if (tmp->left == CS_INVALID_CONDITION) {
-		tmp->left = cs_parse_lefthand(left, mac, tmp);
-		dprintk(KERN_WARNING "%u: tmp->left=%u\n", __LINE__,
-			tmp->left);
-		if (tmp->left == CS_INVALID_CONDITION)
-			return false;
-	} else {
-		type = tmp->type;
+
+	/* Used for write-back */
+	tmp->left_name = cs_get_name(left);
+	if (!tmp->left_name)
+		return false; /* OOM */
+
+	tmp->left = cs_parse_lefthand(left, mac, tmp);  
+	if (tmp->left == CS_INVALID_CONDITION)  
+		return false;
+		  
+	type = tmp->type;
+	/* Used for write-back */
+	tmp->right_name = cs_get_name(right);
+	if (!tmp->right_name)
+		return false; /* OOM */
+
+	/* Handle named values */
+	tmp->right = CS_INVALID_CONDITION;
+	/* Checking bounds so we don't have to add types with no special values to `cs_cond_value` */
+	if (tmp->type < ARRAY_SIZE(cs_cond_values))
+	{
+		for (const struct cs_cond_value *val = cs_cond_values[tmp->type]; val && val->name; val++)
+		{
+			if (!strcmp(val->name, right)) { tmp->right = val->cmd; break; }
+		}
 	}
-	dprintk(KERN_WARNING "%u: tmp->type=%u\n", __LINE__, tmp->type);
-	tmp->right = cs_condindex(right, mac, tmp, false);
-	dprintk(KERN_WARNING "%u: tmp->right=%u tmp->type=%u\n",
-		__LINE__, tmp->right, tmp->type);
+
+	/* XXX dprintk(KERN_WARNING "%u: tmp->right=%u tmp->type=%u\n",
+		__LINE__, tmp->right, tmp->type); */
+		
 	if (tmp->right != CS_INVALID_CONDITION && type != tmp->type &&
 	    !(type == CS_TYPE_FILEPERM && tmp->type == CS_TYPE_NUMBER))
 		return false;
 	if (tmp->right == CS_INVALID_CONDITION)
 		tmp->right = cs_parse_righthand(right, head, tmp);
-	dprintk(KERN_WARNING "%u: tmp->right=%u tmp->type=%u\n",
-		__LINE__, tmp->right, tmp->type);
+
 	return tmp->right != CS_INVALID_CONDITION;
 }
 
@@ -1819,21 +1710,19 @@ static struct cs_condition *cs_get_condition(struct cs_io_buffer *head)
 	const enum cs_mac_index type = head->w.acl_index;
 	u8 domain_attrs_count = 0;
 #ifdef CONFIG_CAITSITH_EXECUTE_HANDLER
-	bool handler_path_done = head->w.is_deny ||
-		type != CS_MAC_EXECUTE;
+	/* Should be relaced with cs_mac_has_key() when support widens */
+	bool handler_path_done = head->w.is_deny || type != CS_MAC_EXECUTE;
 #else
 	bool handler_path_done = true;
 #endif
-	bool transit_domain_done = head->w.is_deny ||
-		!(F(type) &
-		  (F(CS_MAC_EXECUTE) | F(CS_MAC_AUTO_DOMAIN_TRANSITION) |
-		   CS_INET_SOCKET_OK | CS_UNIX_SOCKET_OK));
+	bool transit_domain_done = head->w.is_deny || !cs_mac_has_key(type, CS_TRANSIT_DOMAIN);
 	char *pos = head->w.data;
 
 	if (!entry)
 		return NULL;
 	condp = (union cs_condition_element *) (entry + 1);
 	while (1) {
+		/* Zero-init tmp */
 		memset(&tmp, 0, sizeof(tmp));
 		/*
 		 * tmp.left = CS_INVALID_CONDITION;
@@ -1874,20 +1763,26 @@ static struct cs_condition *cs_get_condition(struct cs_io_buffer *head)
 			transit_domain_done = true;
 		}
 		condp->is_not = tmp.is_not;
+		condp->radix = tmp.radix;
 		condp->left = tmp.left;
 		condp->right = tmp.right;
-		condp->radix = tmp.radix;
 		condp++;
+
+		/* Both transfer ownership */
+		condp->path = tmp.left_name; tmp.left_name = NULL;
+		condp++;
+		condp->path = tmp.right_name; tmp.right_name = NULL;
+		condp++;
+
 		if (tmp.left == CS_ARGV_ENTRY) {
-			condp->value = tmp.argv;
+			condp->value = tmp.payload.num;
 			condp++;
-		} else if (tmp.left == CS_ENVP_ENTRY) {
-			condp->path = tmp.envp;
-			condp++;
-		} else if (cs_cond_is_path_xattr(tmp.left)){
-			condp->path = tmp.path_xattr;
+		} else if (tmp.left == CS_ENVP_ENTRY || cs_cond_is_path_xattr(tmp.left)) {
+			condp->path = tmp.payload.name;
+			tmp.payload.name = NULL; /* Ownership trasfered, free'd by GC */
 			condp++;
 		}
+		
 		if (tmp.right == CS_IMM_GROUP) {
 			condp->group = tmp.group;
 			condp++;
@@ -1931,15 +1826,17 @@ static struct cs_condition *cs_get_condition(struct cs_io_buffer *head)
 	entry->size = (void *) condp - (void *) entry;
 	return cs_commit_condition(entry);
 out:
-	dprintk(KERN_WARNING
+	/* XXX wont work dprintk(KERN_WARNING
 		"%u: bad condition: type=%u env='%s' path='%s' group='%s'\n",
 		__LINE__, type, tmp.envp ? tmp.envp->name : "",
 		tmp.path ? tmp.path->name : "",
 		tmp.group ? tmp.group->group_name->name : "");
-	cs_put_name(tmp.envp);
-	cs_put_name(tmp.path_xattr);
+	*/
 	if (tmp.path != &cs_null_name)
 		cs_put_name(tmp.path);
+	cs_put_name(tmp.payload.name);
+	cs_put_name(tmp.left_name);
+	cs_put_name(tmp.right_name);
 	cs_put_group(tmp.group);
 	entry->size = (void *) condp - (void *) entry;
 	cs_del_condition(&entry->head.list);
@@ -2111,13 +2008,15 @@ static inline bool cs_check_profile_feat_mac(enum cs_mac_index type)
 	/* Skip check if there's only one supported policy version */ 
 	if (CS_POLICY_VERSION_MIN == CS_POLICY_VERSION_MAX)
 		return true;
-
+	return true;
+	/* Example of gating MACs
 	switch (type) {
 	case CS_MAC_MAP:
 		return CS_CHECK_PROFILE_FEAT(CS_POLICY_VERSION_FEAT_MAC_MAP);
 	default:
 		return true;
 	}
+	 */
 }
 
 /**
@@ -2200,6 +2099,7 @@ static bool cs_select_acl(struct cs_io_buffer *head, const char *data)
 	return true;
 }
 
+// TODO docs
 static int cs_update_acl_rebuild_blocks(const enum cs_mac_index type)  
 {  
   	/* count live entries in per-op list + ALL list */  
@@ -2242,7 +2142,7 @@ static int cs_update_acl_rebuild_blocks(const enum cs_mac_index type)
 	}
 	#undef CS_TryChooseNewEntry
   
-	const struct cs_acl_info **old = srcu_dereference(cs_acl_blocks_array[type], &cs_ss);  
+	struct cs_acl_info **old = srcu_dereference(cs_acl_blocks_array[type], &cs_ss);  
 	rcu_assign_pointer(cs_acl_blocks_array[type], new);  
 	synchronize_srcu(&cs_ss); /* safe: caller holds cs_policy_lock */
 	kfree(old);
@@ -2277,6 +2177,12 @@ static int cs_update_acl(struct list_head * const list,
 	}
 	if (mutex_lock_killable(&cs_policy_lock))
 		goto out;
+	if (!update && !head->w.acl) {
+		mutex_unlock(&cs_policy_lock);
+		error = -EINVAL;
+		goto out;
+	}
+		
 	list_for_each_entry_srcu(ptr, list, list, srcu_read_lock_held(&cs_ss)) {
 		if (ptr->priority > new_entry.priority)
 			break;
@@ -2311,7 +2217,7 @@ static int cs_update_acl(struct list_head * const list,
 	}
 	
 	/* Mark acl blocks dirty instead of always rebuilding acl block array */
-	if (!error && update)
+	if (!error && update && head->w.acl_index < CS_MAX_MAC_INDEX)
 	{
 		if (head->w.acl_index == CS_MAC_ANY)
 			bitmap_fill(cs_acl_block_dirty_array, CS_MAX_MAC_INDEX);
@@ -2393,27 +2299,6 @@ static void cs_print_number(struct cs_io_buffer *head,
 	}
 }
 
-/**
- * cs_condword - Get condition's name.
- *
- * @type: One of values in "enum cs_mac_index".
- * @cond: One of values in "enum cs_condition_index".
- *
- * Returns condition's name.
- */
-static const char *cs_condword(const enum cs_mac_index type,
-			       const enum cs_conditions_index cond)
-{
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(cs_conditions); i++) {
-		if (!(cs_conditions[i].available & F(type)) ||
-		    cs_conditions[i].cmd != cond)
-			continue;
-		return cs_conditions[i].keyword;
-	}
-	return "unknown"; /* This should not happen. */
-}
 
 /**
  * cs_print_condition_loop - Print condition part.
@@ -2423,112 +2308,69 @@ static const char *cs_condword(const enum cs_mac_index type,
  *
  * Returns true on success, false otherwise.
  */
-static bool cs_print_condition_loop(struct cs_io_buffer *head,
-				    const struct cs_condition *cond)
-{
-	const enum cs_mac_index type = head->r.acl_index;
-	const union cs_condition_element *condp = head->r.cond;
+static bool cs_print_condition_loop(struct cs_io_buffer *head,  
+				    const struct cs_condition *cond)  
+{  
+	const union cs_condition_element *condp = head->r.cond;  
+  
+	while ((void *) condp < (void *) ((u8 *) cond) + cond->size) {  
+		const bool is_not = condp->is_not;  
+		const enum cs_conditions_index left = condp->left;  
+		const enum cs_conditions_index right = condp->right;  
 
-	while ((void *) condp < (void *) ((u8 *) cond) + cond->size) {
-		const bool is_not = condp->is_not;
-		const enum cs_conditions_index left = condp->left;
-		const enum cs_conditions_index right = condp->right;
-		const u8 radix = condp->radix;
-
-		if (!cs_flush(head)) {
-			head->r.cond = condp;
-			return false;
-		}
-		condp++;
-		cs_set_space(head);
-		switch (left) {
-		case CS_ARGV_ENTRY:
-			cs_io_printf(head, "argv[%lu]", condp->value);
-			condp++;
-			break;
-		case CS_XATTR_ENTRY:  
-		case CS_XATTR_PARENT_ENTRY:  
-		case CS_XATTR2_ENTRY:  
-		case CS_XATTR2_PARENT_ENTRY:  
-			cs_set_string(head, cs_print_path_xattr_prefix(type, left));  
-			if (left == CS_XATTR_PARENT_ENTRY || left == CS_XATTR2_PARENT_ENTRY)  
-				cs_set_string(head, "parent.");  
-			cs_set_string(head, "xattr[\"");  
-			cs_set_string(head, condp->path->name);  
+  		/* Flash before consuming condp as we resume here on failure */
+		if (!cs_flush(head)) {  
+			head->r.cond = condp;  
+			return false;  
+		}  
+		condp++;  
+		cs_set_space(head);  
+  
+		/* LHS name — always emitted, prints verbatim */  
+		cs_set_string(head, condp->path->name);  
+		condp++;  
+  
+		/* RHS name — always emitted, prints verbatim */  
+		cs_set_string(head, is_not ? "!=" : "=");  
+		cs_set_string(head, condp->path->name);  
+		condp++;  
+  
+		/* skip LHS payload */  
+		if (left == CS_ARGV_ENTRY || left == CS_ENVP_ENTRY ||  
+		    cs_cond_is_path_xattr(left))  
 			condp++;  
-			cs_set_string(head, "\"]");  
-			break;
-		case CS_ENVP_ENTRY:
-			cs_set_string(head, "envp[\"");
-			cs_set_string(head, condp->path->name);
-			condp++;
-			cs_set_string(head, "\"]");
-			break;
-		default:
-			if (left >= CS_PATH_ATTRIBUTE_START) {
-				cs_print_path_attr(head, type, left);
-				break;
-			}
-
-			cs_set_string(head, cs_condword(type, left));
-		}
-		cs_set_string(head, is_not ? "!=" : "=");
-		switch (right) {
-		case CS_IMM_GROUP:
-			cs_set_string(head, "@");
-			cs_set_string(head, condp->group->group_name->name);
-			condp++;
-			break;
-		case CS_IMM_NAME_ENTRY:
-			if (condp->path != &cs_null_name) {
-				cs_set_string(head, "\"");
-				cs_set_string(head, condp->path->name);
-				cs_set_string(head, "\"");
-			} else {
-				cs_set_string(head, "NULL");
-			}
-			condp++;
-			break;
-		case CS_IMM_NUMBER_ENTRY1:
-		case CS_IMM_NUMBER_ENTRY2:
-			cs_print_number(head, radix & 3, condp->value);
-			condp++;
-			if (right == CS_IMM_NUMBER_ENTRY1)
-				break;
-			cs_set_string(head, "-");
-			cs_print_number(head, (radix >> 2) & 3, condp->value);
-			condp++;
-			break;
-#ifdef CONFIG_CAITSITH_NETWORK
-		case CS_IMM_IPV4ADDR_ENTRY1:
-		case CS_IMM_IPV4ADDR_ENTRY2:
-			cs_print_ipv4(head, &condp->ip);
-			condp++;
-			if (right == CS_IMM_IPV4ADDR_ENTRY1)
-				break;
-			cs_set_string(head, "-");
-			cs_print_ipv4(head, &condp->ip);
-			condp++;
-			break;
-		case CS_IMM_IPV6ADDR_ENTRY1:
-		case CS_IMM_IPV6ADDR_ENTRY2:
-			cs_print_ipv6(head, (const struct in6_addr *) condp);
-			condp = (void *)
-				((u8 *) condp) + sizeof(struct in6_addr);
-			if (right == CS_IMM_IPV6ADDR_ENTRY1)
-				break;
-			cs_set_string(head, "-");
-			cs_print_ipv6(head, (const struct in6_addr *) condp);
-			condp = (void *)
-				((u8 *) condp) + sizeof(struct in6_addr);
-			break;
-#endif
-		default:
-			cs_set_string(head, cs_condword(type, right));
-		}
-	}
-	head->r.cond = NULL;
-	return true;
+  
+		/* skip RHS operands */  
+		switch (right) {  
+		case CS_IMM_GROUP:  
+		case CS_IMM_NAME_ENTRY:  
+			condp++;  
+			break;  
+		case CS_IMM_NUMBER_ENTRY1:  
+			condp++;  
+			break;  
+		case CS_IMM_NUMBER_ENTRY2:  
+			condp += 2;  
+			break;  
+#ifdef CONFIG_CAITSITH_NETWORK  
+		case CS_IMM_IPV4ADDR_ENTRY1:  
+			condp++;  
+			break;  
+		case CS_IMM_IPV4ADDR_ENTRY2:  
+			condp += 2;  
+			break;  
+		case CS_IMM_IPV6ADDR_ENTRY1:  
+			condp = (void *) ((u8 *) condp) + sizeof(struct in6_addr);  
+			break;  
+		case CS_IMM_IPV6ADDR_ENTRY2:  
+			condp = (void *) ((u8 *) condp) + 2 * sizeof(struct in6_addr);  
+			break;  
+#endif  
+		default: break; /* Shut up GCC */
+		}  
+	}  
+	head->r.cond = NULL;  
+	return true;  
 }
 
 /**
@@ -2693,7 +2535,7 @@ static int cs_update_group(struct cs_io_buffer *head,
 		error = -EINVAL;
 		goto out;
 	}
-	if (type == CS_STRING_GROUP) {
+	if (type == CS_GROUP_STRING) {
 		if (!cs_correct_word(word)) {
 			error = -EINVAL;
 			goto out;
@@ -2704,7 +2546,7 @@ static int cs_update_group(struct cs_io_buffer *head,
 			goto out;
 		}
 		size = sizeof(e.path);
-	} else if (type == CS_NUMBER_GROUP) {
+	} else if (type == CS_GROUP_NUMBER) {
 		e.number.radix = cs_parse_values(word, e.number.value);
 		if (e.number.radix == CS_VALUE_TYPE_INVALID)
 			goto out;
@@ -2751,7 +2593,7 @@ static int cs_update_group(struct cs_io_buffer *head,
 		}
 		mutex_unlock(&cs_policy_lock);
 	}
-	if (type == CS_STRING_GROUP)
+	if (type == CS_GROUP_STRING)
 		cs_put_name(e.path.member_name);
 out:
 	cs_put_group(group);
@@ -2832,11 +2674,11 @@ static bool cs_read_subgroup(struct cs_io_buffer *head,
 		cs_set_space(head);
 		cs_set_string(head, group->group_name->name);
 		cs_set_space(head);
-		if (idx == CS_STRING_GROUP) {
+		if (idx == CS_GROUP_STRING) {
 			cs_set_string(head, container_of
 				      (ptr, struct cs_string_group,
 				       head)->member_name->name);
-		} else if (idx == CS_NUMBER_GROUP) {
+		} else if (idx == CS_GROUP_NUMBER) {
 			struct cs_number_group *e =
 				container_of(ptr, typeof(*e), head);
 			cs_print_number(head, e->radix & 3, e->value[0]);
@@ -2846,7 +2688,7 @@ static bool cs_read_subgroup(struct cs_io_buffer *head,
 						e->value[1]);
 			}
 #ifdef CONFIG_CAITSITH_NETWORK
-		} else if (idx == CS_IP_GROUP) {
+		} else if (idx == CS_GROUP_IP) {
 			cs_print_ip(head, container_of
 				    (ptr, struct cs_ip_group, head));
 #endif
@@ -3432,6 +3274,7 @@ static inline const char *cs_filetype(const umode_t mode)
  * This function uses kmalloc(), so caller must kfree() if this function
  * didn't return NULL.
  */
+ // XXX keys are hardcoded. logging refactor TBD
 static char *cs_print_trailer(struct cs_request_info *r)
 {
 	const char *handler =
@@ -3461,8 +3304,9 @@ static char *cs_print_trailer(struct cs_request_info *r)
 		goto no_obj_info;
 	cs_get_attributes(r);
 	for (i = 0; i < CS_MAX_PATH_STAT; i++) {
-		const enum cs_conditions_index cond =
-			CS_PATH_ATTRIBUTE_START + (i * 16);
+		// const enum cs_conditions_index cond = CS_PATH_ATTRIBUTE_START + (i * 16);
+
+		
 		struct cs_mini_stat *stat;
 		unsigned int dev;
 		umode_t mode;
@@ -3473,22 +3317,18 @@ static char *cs_print_trailer(struct cs_request_info *r)
 		mode = stat->mode;
 		pos += snprintf(buffer + pos, cs_buffer_len - 1 - pos,
 				" %s=%u %s=%u %s=0%o",
-				cs_condword(r->type, cond +
-					    CS_PATH_ATTRIBUTE_UID),
+				"uid",
 				from_kuid(&init_user_ns, stat->uid),
-				cs_condword(r->type, cond +
-					    CS_PATH_ATTRIBUTE_GID),
+				"gid",
 				from_kgid(&init_user_ns, stat->gid),
-				cs_condword(r->type, cond +
-					    CS_PATH_ATTRIBUTE_PERM),
+				"perm",
 				mode & S_IALLUGO);
 		/* No need to audit if parent directory. */
 		if (i & 1)
 			goto skip;
 		pos += snprintf(buffer + pos, cs_buffer_len - 1 - pos,
 				" %s=%s",
-				cs_condword(r->type, cond +
-					    CS_PATH_ATTRIBUTE_TYPE),
+				"type",
 				cs_filetype(mode));
 		/* No need to audit unless block or char. */
 		if (!S_ISCHR(mode) && !S_ISBLK(mode))
@@ -3496,27 +3336,21 @@ static char *cs_print_trailer(struct cs_request_info *r)
 		dev = stat->rdev;
 		pos += snprintf(buffer + pos, cs_buffer_len - 1 - pos,
 				" %s=%u %s=%u",
-				cs_condword(r->type, cond +
-					    CS_PATH_ATTRIBUTE_DEV_MAJOR),
+				"dev_major",
 				MAJOR(dev),
-				cs_condword(r->type, cond +
-					    CS_PATH_ATTRIBUTE_DEV_MINOR),
+				"dev_minor",
 				MINOR(dev));
 skip:
 		dev = stat->dev;
 		pos += snprintf(buffer + pos, cs_buffer_len - 1 - pos,
 				" %s=%llu %s=%u %s=%u %s=0x%lX",
-				cs_condword(r->type, cond +
-					    CS_PATH_ATTRIBUTE_INO),
+				"ino",
 				stat->ino,
-				cs_condword(r->type, cond +
-					    CS_PATH_ATTRIBUTE_MAJOR),
+				"major",
 				MAJOR(dev),
-				cs_condword(r->type, cond +
-					    CS_PATH_ATTRIBUTE_MINOR),
+				"minor",
 				MINOR(dev),
-				cs_condword(r->type, cond +
-					    CS_PATH_ATTRIBUTE_FSMAGIC),
+				"fsmagic",
 				stat->fsmagic);
 	}
 no_obj_info:
@@ -3594,17 +3428,17 @@ static int cs_print_param(struct cs_request_info *r, char *buf, int len)
 	// XXX: unite both CA_MAC_MAP* entries?
 	case CS_MAC_MAP: {
 		const int ret = snprintf(buf, len, "%s path=\"%s\" target=\"%s\" vma=%s",
-							cs_print_map_mprotect_hint(r->param.i[0]),
+							r->param.i[0] ? " (mprotect)" : "",
 							r->param.s[0]->name,
 							r->param.s[1]->name,
-							cs_print_map_vma(r->param.i[2])
+							cs_memory_type2name[r->param.i[2]]
 							);
 		return cs_print_map_prot(ret, buf, len, r->param.i[1]);
 	}
 	case CS_MAC_MAP_ANON: {
 		 const int ret = snprintf(buf, len, "%s vma=%s",
-								  cs_print_map_mprotect_hint(r->param.i[0]),
-								  cs_print_map_vma(r->param.i[2])
+								  r->param.i[0] ? " (mprotect)" : "",
+								  cs_memory_type2name[r->param.i[2]]
 								 );
 		return cs_print_map_prot(ret, buf, len, r->param.i[1]);
 	}
@@ -4487,7 +4321,6 @@ static ssize_t cs_write(struct file *file, const char __user *buf,
 			head->w.avail = 0;
 			line = head->write_buf;
 		}
-
 		cs_normalize_line(line);
 		switch (cs_parse_policy(head, line)) {
 		case -EPERM: 
@@ -4570,15 +4403,16 @@ static int __init cs_init_module(void)
 		return -EINVAL;
 	}
 #endif
+
 	if (init_srcu_struct(&cs_ss))
 		panic("Out of memory.");
 	for (idx = 0; idx < CS_MAX_MAC_INDEX; idx++)
 		INIT_LIST_HEAD(&cs_acl_list[idx]);
+
 	for (idx = 0; idx < CS_MAX_GROUP; idx++)
 		INIT_LIST_HEAD(&cs_group_list[idx]);
 	for (idx = 0; idx < CS_MAX_HASH; idx++)
 		INIT_LIST_HEAD(&cs_name_list[idx]);
-	//XXX if domain attrs?
 	for (idx = 0; idx < CS_MAX_HASH; idx++) {
 		INIT_LIST_HEAD(&cs_domain_attrs_list[idx]);
 		spin_lock_init(&cs_domain_attrs_lock[idx]);

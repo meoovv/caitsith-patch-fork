@@ -286,6 +286,10 @@ void cs_del_condition(struct list_head *element)
 		const enum cs_conditions_index right = condp->right;
 
 		condp++;
+		cs_put_name(condp->path); /*XXXleft_name*/
+		condp++;
+		cs_put_name(condp->path); /*right_name*/
+		condp++;
 		if (left == CS_ARGV_ENTRY)
 			condp++;
 		else if (left == CS_ENVP_ENTRY || cs_cond_is_path_xattr(left)) {
@@ -532,10 +536,10 @@ static void cs_collect_entry(void)
 		struct cs_group *tmp;
 		enum cs_policy_id id = CS_ID_STRING_GROUP;
 
-		if (i == CS_NUMBER_GROUP)
+		if (i == CS_GROUP_NUMBER)
 			id = CS_ID_NUMBER_GROUP;
 #ifdef CONFIG_CAITSITH_NETWORK
-		else if (i == CS_IP_GROUP)
+		else if (i == CS_GROUP_IP)
 			id = CS_ID_IP_GROUP;
 #endif
 		list_for_each_entry_safe(group, tmp, list, head.list) {

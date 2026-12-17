@@ -239,10 +239,25 @@ static inline void __list_del_entry(struct list_head *entry)
 
 /* Enumeration definition for internal use. */
 
+enum cs_path_attribute_index {
+	CS_PATH_ATTRIBUTE_UID,
+	CS_PATH_ATTRIBUTE_GID,
+	CS_PATH_ATTRIBUTE_INO,
+	CS_PATH_ATTRIBUTE_TYPE,
+	CS_PATH_ATTRIBUTE_MAJOR,
+	CS_PATH_ATTRIBUTE_MINOR,
+	CS_PATH_ATTRIBUTE_PERM,
+	CS_PATH_ATTRIBUTE_DEV_MAJOR,
+	CS_PATH_ATTRIBUTE_DEV_MINOR,
+	CS_PATH_ATTRIBUTE_FSMAGIC,
+	CS_PATH_ATTRIBUTE_XATTR,
+	CS_MAX_PATH_ATTRIBUTE
+};
+
 /* Index numbers for "struct cs_condition". */
 enum cs_conditions_index {
 	/* 0 */
-	CS_INVALID_CONDITION,
+	CS_INVALID_CONDITION = 0, /* Needs to be 0 for zero-initialization to affect parsers properly */
 	CS_SELF_UID,             /* current_uid()   */
 	CS_SELF_EUID,            /* current_euid()  */
 	CS_SELF_SUID,            /* current_suid()  */
@@ -317,41 +332,30 @@ enum cs_conditions_index {
 	CS_IMM_IPV6ADDR_ENTRY2,
 #endif
 	CS_ARGV_ENTRY,
-	CS_ENVP_ENTRY,
-	/* we must keep entries XATTR_ in a fixed order for entry comparision to work */
-	CS_XATTR_ENTRY,
-	CS_XATTR_PARENT_ENTRY,
-	CS_XATTR2_ENTRY,
-	CS_XATTR2_PARENT_ENTRY,
+	CS_ENVP_ENTRY,	
 	CS_PATH_ATTRIBUTE_START = 192,
+	/* To shut GCC up */
+	CS_XATTR_PATH1        = CS_PATH_ATTRIBUTE_START + CS_PATH_ATTRIBUTE_XATTR,  
+	CS_XATTR_PATH1_PARENT = CS_PATH_ATTRIBUTE_START + 16 + CS_PATH_ATTRIBUTE_XATTR,  
+	CS_XATTR_PATH2        = CS_PATH_ATTRIBUTE_START + 32 + CS_PATH_ATTRIBUTE_XATTR,  
+	CS_XATTR_PATH2_PARENT = CS_PATH_ATTRIBUTE_START + 48 + CS_PATH_ATTRIBUTE_XATTR,
+
 	CS_PATH_ATTRIBUTE_END = 255
-} __packed;
+};
 
-/* check the first and the last of related entries */
-#define cs_cond_is_path_xattr(c) \
-		((c) >= CS_XATTR_ENTRY && (c) <= CS_XATTR2_PARENT_ENTRY)
+#define CS_PATH_XATTR_ENTRIES \
+	case CS_PATH_ATTRIBUTE_START + CS_PATH_ATTRIBUTE_XATTR:		\
+	case CS_PATH_ATTRIBUTE_START + 16 + CS_PATH_ATTRIBUTE_XATTR:	\
+	case CS_PATH_ATTRIBUTE_START + 32 + CS_PATH_ATTRIBUTE_XATTR:	\
+	case CS_PATH_ATTRIBUTE_START + 48 + CS_PATH_ATTRIBUTE_XATTR
 
-
-enum cs_path_attribute_index {
-	CS_PATH_ATTRIBUTE_UID,
-	CS_PATH_ATTRIBUTE_GID,
-	CS_PATH_ATTRIBUTE_INO,
-	CS_PATH_ATTRIBUTE_TYPE,
-	CS_PATH_ATTRIBUTE_MAJOR,
-	CS_PATH_ATTRIBUTE_MINOR,
-	CS_PATH_ATTRIBUTE_PERM,
-	CS_PATH_ATTRIBUTE_DEV_MAJOR,
-	CS_PATH_ATTRIBUTE_DEV_MINOR,
-	CS_PATH_ATTRIBUTE_FSMAGIC,
-	CS_MAX_PATH_ATTRIBUTE
-} __packed;
-
+// TODO change how ip group is gated?
 /* Index numbers for group entries. */
 enum cs_group_id {
-	CS_STRING_GROUP,
-	CS_NUMBER_GROUP,
+	CS_GROUP_STRING,
+	CS_GROUP_NUMBER,
 #ifdef CONFIG_CAITSITH_NETWORK
-	CS_IP_GROUP,
+	CS_GROUP_IP,
 #endif
 	CS_MAX_GROUP
 } __packed;
@@ -567,13 +571,13 @@ enum cs_special_mount {
 } __packed;
 
 /* XXX is __packed useful for enums ? */
-enum cs_memory_targets {
+enum cs_memory_types {
 	CS_MEMORY_NONE = 0,
 	CS_MEMORY_STACK,
 	CS_MEMORY_HEAP,
 	CS_MEMORY_OTHER,
 	CS_MEMORY_OTHER_COW,
-	CS_MAX_MEMORY_TARGET
+	CS_MAX_MEMORY_TYPE
 } __packed;
 
 
@@ -956,13 +960,12 @@ void cs_notify_gc(struct cs_io_buffer *head, const bool is_register);
 void cs_populate_patharg(struct cs_request_info *r, const bool first);
 void cs_transition_failed(const char *domainname);
 void cs_warn_oom(const char *function);
-
-//XXX
-void cs_clear_request_info(struct cs_request_info *r); // Nedded?
+void cs_clear_request_info(struct cs_request_info *r); // Needed for memory.c
 bool cs_memory_ok(const void *ptr);
 
 void cs_release_domain_attrs(struct kref *ptr);
 
+static inline bool cs_cond_is_path_xattr(const enum cs_conditions_index cmd);
 /* Variable definition for internal use. */
 
 extern bool cs_policy_loaded;
@@ -984,6 +987,15 @@ extern struct srcu_struct cs_ss;
 extern unsigned int cs_memory_used[CS_MAX_MEMORY_STAT];
 
 /* Inlined functions for internal use. */
+
+/* check the first and the last of related entries */
+static inline bool cs_cond_is_path_xattr(const enum cs_conditions_index cmd)
+{
+	switch (cmd) {
+		CS_PATH_XATTR_ENTRIES: return true;
+		default: return false;
+	}
+}
 
 /**
  * cs_pathcmp - strcmp() for "struct cs_path_info" structure.

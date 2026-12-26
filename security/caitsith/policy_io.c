@@ -211,11 +211,16 @@ static const struct cs_cond_key * const cs_keys_global = CS_KEYS (
 	))
 );
 
-#define CS_KEYS_PATH_SELF \
-	CS_KEY_OBJ("path", CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0, cs_path_attrs)
-
-#define CS_KEYS_PATH_PARENT \
+#define CS_KEYS_PATH \
 	CS_KEY_OBJ("path", CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0, cs_path_children_attrs)
+
+#define CS_KEYS_PATH \
+	CS_KEY_OBJ("path", CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0, cs_path_children_attrs)
+
+#define CS_KEYS_2PATH(path1_name, path2_name) \
+	CS_KEY_OBJ(path1_name, CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0,  cs_path_children_attrs), \
+	CS_KEY_OBJ(path2_name, CS_TYPE_STRING, CS_COND_SARG1, CS_PATH_ATTRIBUTE_START + 32, cs_path_children_attrs)
+
 
 #define CS_KEYS_PATH_PERM \
 	{ "perm", CS_TYPE_FILEPERM, CS_COND_NARG0 }
@@ -228,13 +233,16 @@ static const struct cs_cond_key * const cs_keys_global = CS_KEYS (
 	CS_KEY_DYN("envp[\"", CS_TYPE_STRING, cs_cond_parse_envp), \
 	CS_KEY_OBJ("exec", CS_TYPE_STRING, CS_COND_SARG1, CS_PATH_ATTRIBUTE_START + 32, cs_path_attrs)
 
+#define CS_KEYS_DOMAIN \
+	{ "domain", CS_TYPE_STRING, CS_COND_SARG0 }
+
 #define CS_KEYS_TRANSIT \
 	{ "trans",      CS_TYPE_ASSIGN, CS_TRANSIT_DOMAIN }, \
 	{ "trans_attr", CS_TYPE_ASSIGN, CS_TRANSIT_DOMAIN_ATTR }
 
 /* Not the same as dev_(major,minor) in path.dev_(major,minor) */
 #define CS_KEYS_MKDEV \
-	CS_KEYS_PATH_PARENT, CS_KEYS_PATH_PERM, \
+	CS_KEYS_PATH, CS_KEYS_PATH_PERM, \
 	{ "new_major", CS_TYPE_NUMBER, CS_COND_NARG1 }, \
 	{ "new_minor", CS_TYPE_NUMBER, CS_COND_NARG2 }
 
@@ -262,83 +270,75 @@ static const struct cs_cond_key * const cs_keys_global = CS_KEYS (
 /* We're decaring size so not-listed MACs are NULL-initialized, preventing OOB */
 static const struct cs_cond_key * const cs_keys_by_mac[CS_MAX_MAC_INDEX] = {
 	/* CS_PATH_SELF_OK */
-	[CS_MAC_READ]    = CS_KEYS(CS_KEYS_PATH_SELF),
-	[CS_MAC_WRITE]   = CS_KEYS(CS_KEYS_PATH_SELF),
-	[CS_MAC_APPEND]  = CS_KEYS(CS_KEYS_PATH_SELF),
-	[CS_MAC_UNLINK]  = CS_KEYS(CS_KEYS_PATH_SELF),
-	[CS_MAC_GETATTR] = CS_KEYS(CS_KEYS_PATH_SELF),
-	[CS_MAC_RMDIR]   = CS_KEYS(CS_KEYS_PATH_SELF),
-	[CS_MAC_TRUNCATE]= CS_KEYS(CS_KEYS_PATH_SELF),
-	[CS_MAC_CHROOT]  = CS_KEYS(CS_KEYS_PATH_SELF),
-	[CS_MAC_UMOUNT]  = CS_KEYS(CS_KEYS_PATH_SELF, CS_KEYS_MOUNTS),
-	[CS_MAC_CHMOD]   = CS_KEYS(CS_KEYS_PATH_SELF, CS_KEYS_PATH_PERM),
-	[CS_MAC_CHOWN]   = CS_KEYS(CS_KEYS_PATH_SELF,
+	[CS_MAC_READ]    = CS_KEYS(CS_KEYS_PATH),
+	[CS_MAC_WRITE]   = CS_KEYS(CS_KEYS_PATH),
+	[CS_MAC_APPEND]  = CS_KEYS(CS_KEYS_PATH),
+	[CS_MAC_UNLINK]  = CS_KEYS(CS_KEYS_PATH),
+	[CS_MAC_GETATTR] = CS_KEYS(CS_KEYS_PATH),
+	[CS_MAC_RMDIR]   = CS_KEYS(CS_KEYS_PATH),
+	[CS_MAC_TRUNCATE]= CS_KEYS(CS_KEYS_PATH),
+	[CS_MAC_CHROOT]  = CS_KEYS(CS_KEYS_PATH),
+	[CS_MAC_UMOUNT]  = CS_KEYS(CS_KEYS_PATH, CS_KEYS_MOUNTS),
+	[CS_MAC_CHMOD]   = CS_KEYS(CS_KEYS_PATH, CS_KEYS_PATH_PERM),
+	[CS_MAC_CHOWN]   = CS_KEYS(CS_KEYS_PATH,
 		{ "uid", CS_TYPE_NUMBER, CS_COND_NARG0 }
 	),
 	[CS_MAC_CHGRP]   = CS_KEYS (
-		CS_KEYS_PATH_SELF,
+		CS_KEYS_PATH,
 		{ "gid", CS_TYPE_NUMBER, CS_COND_NARG0 }
 	),
 	[CS_MAC_IOCTL]   = CS_KEYS (
-		CS_KEYS_PATH_SELF,
+		CS_KEYS_PATH,
 		{ "cmd", CS_TYPE_NUMBER, CS_COND_NARG0 }
 	),
 
 
 	/* CS_PATH_PARENT_OK */
-	[CS_MAC_MKBLOCK] = CS_KEYS (
-		CS_KEYS_MKDEV
-	),
-	[CS_MAC_MKCHAR]  = CS_KEYS (
-		CS_KEYS_MKDEV
-	),
+	[CS_MAC_MKBLOCK] = CS_KEYS(CS_KEYS_MKDEV),
+	[CS_MAC_MKCHAR]  = CS_KEYS(CS_KEYS_MKDEV),
 	[CS_MAC_SYMLINK] = CS_KEYS (
-		CS_KEYS_PATH_PARENT,
+		CS_KEYS_PATH,
 		{ "target", CS_TYPE_STRING, CS_COND_SARG1 }
 	),
-	[CS_MAC_CREATE]  = CS_KEYS(CS_KEYS_PATH_PARENT, CS_KEYS_PATH_PERM),
-	[CS_MAC_MKDIR]   = CS_KEYS(CS_KEYS_PATH_PARENT, CS_KEYS_PATH_PERM),
-	[CS_MAC_MKFIFO]  = CS_KEYS(CS_KEYS_PATH_PARENT, CS_KEYS_PATH_PERM),
-	[CS_MAC_MKSOCK]  = CS_KEYS(CS_KEYS_PATH_PARENT, CS_KEYS_PATH_PERM),
+	[CS_MAC_CREATE]  = CS_KEYS(CS_KEYS_PATH, CS_KEYS_PATH_PERM),
+	[CS_MAC_MKDIR]   = CS_KEYS(CS_KEYS_PATH, CS_KEYS_PATH_PERM),
+	[CS_MAC_MKFIFO]  = CS_KEYS(CS_KEYS_PATH, CS_KEYS_PATH_PERM),
+	[CS_MAC_MKSOCK]  = CS_KEYS(CS_KEYS_PATH, CS_KEYS_PATH_PERM),
 
 	/* EXECUTE / ENVIRON */
 	[CS_MAC_EXECUTE] = CS_KEYS (
-		CS_KEYS_PATH_SELF, CS_KEYS_EXECUTE_ENVIRON, CS_KEYS_TRANSIT,
+		CS_KEYS_PATH, CS_KEYS_EXECUTE_ENVIRON, CS_KEYS_TRANSIT,
 		{ "handler", CS_TYPE_ASSIGN, CS_HANDLER_PATH }
 	),
 	[CS_MAC_ENVIRON] = CS_KEYS (
-		CS_KEYS_PATH_SELF, CS_KEYS_EXECUTE_ENVIRON, CS_KEYS_TRANSIT,
+		CS_KEYS_PATH, CS_KEYS_EXECUTE_ENVIRON, CS_KEYS_TRANSIT,
 		{ "name",  CS_TYPE_STRING, CS_COND_SARG2 },
 		{ "value",  CS_TYPE_STRING, CS_COND_SARG3 }
 	),
 
 	/* RENAME / LINK */
 	[CS_MAC_RENAME] = CS_KEYS (
-		CS_KEY_OBJ("old_path", CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0,  cs_path_children_attrs),
-		CS_KEY_OBJ("new_path", CS_TYPE_STRING, CS_COND_SARG1, CS_PATH_ATTRIBUTE_START + 32, cs_path_children_attrs)
+		CS_KEYS_2PATH("old_path", "new_path")
 	),
 	[CS_MAC_LINK] = CS_KEYS (
-		CS_KEY_OBJ("old_path", CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0,  cs_path_children_attrs),
-		CS_KEY_OBJ("new_path", CS_TYPE_STRING, CS_COND_SARG1, CS_PATH_ATTRIBUTE_START + 32, cs_path_children_attrs)
+		CS_KEYS_2PATH("old_path", "new_path")
 	),
 
 	/* MOUNT / PIVOT_ROOT */
 	[CS_MAC_MOUNT] = CS_KEYS (
 		CS_KEYS_MOUNTS,
-		CS_KEY_OBJ("source", CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0,  cs_path_children_attrs),
-		CS_KEY_OBJ("target", CS_TYPE_STRING, CS_COND_SARG1, CS_PATH_ATTRIBUTE_START + 32, cs_path_children_attrs),
+		CS_KEYS_2PATH("source", "target"),
 		{ "fstype", CS_TYPE_STRING, CS_COND_SARG2 },
 		{ "data", CS_TYPE_STRING, CS_COND_SARG3 }
 	),
 	[CS_MAC_PIVOT_ROOT] = CS_KEYS (
-		CS_KEY_OBJ("new_root", CS_TYPE_STRING, CS_COND_SARG0, CS_PATH_ATTRIBUTE_START + 0,  cs_path_children_attrs),
-		CS_KEY_OBJ("put_old",  CS_TYPE_STRING, CS_COND_SARG1, CS_PATH_ATTRIBUTE_START + 32, cs_path_children_attrs)
+		CS_KEYS_2PATH("new_root", "put_old")
 	),
 
 	/* MAP family */
 	[CS_MAC_MAP] = CS_KEYS (
-		CS_KEYS_PATH_SELF, CS_KEYS_MEM,
-		{ "target", CS_TYPE_STRING, CS_COND_SARG1 }
+		CS_KEYS_MEM,
+		CS_KEYS_2PATH("path", "backing_path")
 	),
 	[CS_MAC_MAP_LOW]  = CS_KEYS (
 		{ "addr", CS_TYPE_NUMBER, CS_COND_NARG0 }
@@ -347,15 +347,13 @@ static const struct cs_cond_key * const cs_keys_by_mac[CS_MAX_MAC_INDEX] = {
 
 	/* misc */
 	[CS_MAC_PTRACE] = CS_KEYS (
-		{ "cmd", CS_TYPE_NUMBER, CS_COND_NARG0 },
-		{ "domain", CS_TYPE_STRING, CS_COND_SARG0 }
+		CS_KEYS_DOMAIN,
+		{ "cmd", CS_TYPE_NUMBER, CS_COND_NARG0 }
 	),
 	[CS_MAC_SIGNAL] = CS_KEYS(
 		{ "sig", CS_TYPE_NUMBER, CS_COND_NARG0 }
 	),
-	[CS_MAC_MANUAL_DOMAIN_TRANSITION] = CS_KEYS(
-		{ "domain", CS_TYPE_STRING, CS_COND_SARG0 }
-	),
+	[CS_MAC_MANUAL_DOMAIN_TRANSITION] = CS_KEYS(CS_KEYS_DOMAIN),
 	[CS_MAC_AUTO_DOMAIN_TRANSITION] = CS_KEYS(CS_KEYS_TRANSIT),
 
 	/* sockets */
@@ -417,6 +415,7 @@ struct cs_cond_tmp {
 	const struct cs_path_info *right_name;
 	bool is_not;
 	u8 radix;
+	u8 right_key_cmd; // if rhs is a key
 	struct {
 		unsigned long num;
 		const struct cs_path_info *name;
@@ -759,12 +758,12 @@ struct list_head cs_domain_attrs_list[CS_MAX_HASH];
 /* The list holding per-entry locks for "cs_domain_attrs_list" */
 spinlock_t cs_domain_attrs_lock[CS_MAX_HASH]; 
 
-// TODO
-/* NULL-terminated, sorted by priority */
+/* Per-MAC ACL block lookup cache array. Empty until the first rebuild, NULL-terminated, sorted by priority */
 struct cs_acl_info **cs_acl_blocks_array[CS_MAX_MAC_INDEX];
+/* Per-MAC ACL block lookup cache rebuild scheduler. Changed MACs are marked as dirty */ 
 static unsigned long cs_acl_block_dirty_array[BITS_TO_LONGS(CS_MAX_MAC_INDEX)];
 
-/* Has /sbin/init started? */
+/* Has PID 0 started? */
 bool cs_policy_loaded;
 
 /* List of "struct cs_group". */
@@ -1471,7 +1470,7 @@ static bool cs_mac_has_key(const enum cs_mac_index type, const enum cs_condition
 	return false;  
 }
 
-/* XXX
+/* XXX was cs_conditions_index *cmd 
  * Resolve a dot-separated key path such as "a.b.c" by walking the
  * children arrays of each key.
  *
@@ -1482,8 +1481,7 @@ static bool cs_mac_has_key(const enum cs_mac_index type, const enum cs_condition
  * consumes the rest of the word and returns the condition index.
  */
 static bool cs_find_key_r(char *word, const struct cs_cond_key *keys,
-			  const struct cs_cond_key **prev_matched_key,
-			  enum cs_conditions_index *cmd,
+			  const struct cs_cond_key **prev_matched_key, u8 *cmd,
 			  struct cs_cond_tmp *tmp)
 {
 	const struct cs_cond_key *key;
@@ -1545,7 +1543,7 @@ static enum cs_conditions_index cs_parse_lefthand(char *word,
 						  const enum cs_mac_index mac,
 						  struct cs_cond_tmp *tmp)
 {
-	enum cs_conditions_index base = 0;
+	u8 base = 0;
 	const struct cs_cond_key *matched_key = NULL;
 
 	if (!cs_find_key_r(word, cs_keys_by_mac[mac], &matched_key, &base, tmp) &&
@@ -1623,7 +1621,6 @@ static enum cs_conditions_index cs_parse_righthand (char *word, struct cs_io_buf
 		goto out;
 	}
 out:
-	dprintk(KERN_WARNING "%u: righthand failed\n", __LINE__);
 	return CS_INVALID_CONDITION;
 null_word:
 	tmp->path = &cs_null_name;
@@ -1683,14 +1680,31 @@ static bool cs_parse_cond(struct cs_cond_tmp *tmp,
 		}
 	}
 
-	/* XXX dprintk(KERN_WARNING "%u: tmp->right=%u tmp->type=%u\n",
-		__LINE__, tmp->right, tmp->type); */
-		
 	if (tmp->right != CS_INVALID_CONDITION && type != tmp->type &&
-	    !(type == CS_TYPE_FILEPERM && tmp->type == CS_TYPE_NUMBER))
+	    !(type == CS_TYPE_FILEPERM && tmp->type == CS_TYPE_NUMBER)) // match group instead of number-mapped TYPEs directly
 		return false;
+
 	if (tmp->right == CS_INVALID_CONDITION)
-		tmp->right = cs_parse_righthand(right, head, tmp);
+	{
+		/* Handle key-to-key match */
+		const struct cs_cond_key *rkey = NULL;
+		u8 rkey_cmd = 0;
+		struct cs_cond_tmp rkey_tmp = { };
+	
+		if (cs_find_key_r(right, cs_keys_by_mac[mac], &rkey, &rkey_cmd, &rkey_tmp) ||
+		    cs_find_key_r(right, cs_keys_global, &rkey, &rkey_cmd, &rkey_tmp))
+		{
+			if (rkey->parser)
+				return false;                    /* dynamic keys: not yet */  
+			/* Prevent right key type mismatch */
+			if (rkey->type != tmp->type)  
+				return false;
+			tmp->right_key_cmd = rkey_cmd;
+			tmp->right = CS_IMM_KEY_ENTRY;
+		}
+		else /* Handle direct value match */
+			tmp->right = cs_parse_righthand(right, head, tmp);
+	}
 
 	return tmp->right != CS_INVALID_CONDITION;
 }
@@ -1786,6 +1800,9 @@ static struct cs_condition *cs_get_condition(struct cs_io_buffer *head)
 		if (tmp.right == CS_IMM_GROUP) {
 			condp->group = tmp.group;
 			condp++;
+		} else if (tmp.right == CS_IMM_KEY_ENTRY) {
+			condp->value = tmp.right_key_cmd;
+			condp++;	
 		} else if (tmp.right == CS_IMM_NAME_ENTRY) {
 			condp->path = tmp.path;
 			condp++;
@@ -2344,9 +2361,8 @@ static bool cs_print_condition_loop(struct cs_io_buffer *head,
 		switch (right) {  
 		case CS_IMM_GROUP:  
 		case CS_IMM_NAME_ENTRY:  
-			condp++;  
-			break;  
 		case CS_IMM_NUMBER_ENTRY1:  
+		case CS_IMM_KEY_ENTRY:
 			condp++;  
 			break;  
 		case CS_IMM_NUMBER_ENTRY2:  

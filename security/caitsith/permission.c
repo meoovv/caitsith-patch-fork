@@ -511,7 +511,7 @@ static struct cs_domain_attrs *cs_domain_attrs_get(const struct cs_request_info 
 
 	spin_lock(l);
 	a = cs_domain_attrs_find(r, names_hash);
-	/* Return NULL on OOM / quota exceeded or just appeared identical attributes set if there's one */
+	/* Return NULL on OOM / quota exceeded or return just appeared identical attributes set if there's such */
 	if (a || !cs_memory_ok(new)) {
 		spin_unlock(l);
 		kfree(new);
@@ -613,10 +613,8 @@ static bool cs_check_entry(struct cs_request_info *r,
  *
  * @r:   Pointer to "struct cs_request_info".
  * @ptr: Pointer to "struct cs_acl_info".
- *
- * Returns true on match, false otherwise.
- *
- * Caller holds cs_read_lock().
+ * 
+ * Caller checks r->failed_by_oom and holds cs_read_lock().
  */
 static void cs_check_acl_block_entries(struct cs_request_info *r, struct cs_acl_info *ptr)  
 {  
@@ -632,7 +630,7 @@ static void cs_check_acl_block_entries(struct cs_request_info *r, struct cs_acl_
 		r->domain_attrs_count = 0;  
 		if (!cs_check_entry(r, ptr2)) {  
 			if (unlikely(r->failed_by_oom))  
-				return; /* r->result stays UNMATCHED; caller checks oom */  
+				return;  
 			continue;  
 		}  
 		if (ptr2->is_deny) {  
@@ -697,7 +695,7 @@ retry:
 			goto retry;  
 		if (error)  
 			break;  
-		/* Always allow on first "allow" rule */
+		/* Always allow on first "allow" verdict */
 		if (r->result == CS_MATCHING_ALLOWED)  
 			break;  
 	}  
@@ -3139,6 +3137,7 @@ static bool cs_kernel_service(void)
 
 #ifdef CONFIG_CAITSITH_CAPABILITY
 
+// TODO we could special-case some caps and add additional info, e.g for use_kernel_module
 /**
  * cs_capable - Check permission for capability.
  *
@@ -3910,6 +3909,12 @@ static bool cs_cond2arg(struct cs_cond_arg *arg,
 		value = (*condp)->value;
 		(*condp)++;
 		break;
+	case CS_IMM_KEY_ENTRY: 
+	{
+		const u8 right_key_cmd = (*condp)->value;
+		(*condp)++;
+		return cs_cond2arg(arg, right_key_cmd, condp, r);
+	}
 	case CS_COND_NARG0:
 		value = param->i[0];
 		break;

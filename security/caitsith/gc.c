@@ -304,7 +304,7 @@ void cs_del_condition(struct list_head *element)
 			if (condp->path != &cs_null_name)
 				cs_put_name(condp->path);
 			condp++;
-		} else if (right == CS_IMM_NUMBER_ENTRY1)
+		} else if (right == CS_IMM_NUMBER_ENTRY1 || right == CS_IMM_KEY_ENTRY)
 			condp++;
 		else if (right == CS_IMM_NUMBER_ENTRY2)
 			condp += 2;

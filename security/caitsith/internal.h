@@ -260,7 +260,7 @@ struct cs_cond_arg;
 union cs_condition_element;
 
 /* Use __VA_ARGS__ so we can initialize structs there */
-#define Extra(...) .extra = { .__VA_ARGS__ }
+#define Extra(...) .__VA_ARGS__
 #define Handler(h) cs_cond2arg_handler_##h
 union cs_cond_arg_extra {  
 	u8 num_short;           	/* index into r->param.s[] */  

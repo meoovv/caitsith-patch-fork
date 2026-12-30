@@ -3800,8 +3800,8 @@ void cs_populate_patharg(struct cs_request_info *r, const bool first)
 		r->param.s[!first] = buf;
 }
 
-#define CS_ArgHandler(name) static bool cs_cond2arg_handler_##name(const union cs_cond_arg_extra *unused __always_unused, const union cs_condition_element **condp, struct cs_request_info *r, struct cs_cond_arg *arg)  
-#define CS_ArgHandlerExtra(name) static bool cs_cond2arg_handler_##name(const union cs_cond_arg_extra *extra, const union cs_condition_element **condp, struct cs_request_info *r, struct cs_cond_arg *arg)  
+#define CS_ArgHandler(name) static __always_inline bool cs_cond2arg_handler_##name(const union cs_cond_arg_extra *unused __always_unused, const union cs_condition_element **condp, struct cs_request_info *r, struct cs_cond_arg *arg)  
+#define CS_ArgHandlerExtra(name) static __always_inline bool cs_cond2arg_handler_##name(const union cs_cond_arg_extra *extra, const union cs_condition_element **condp, struct cs_request_info *r, struct cs_cond_arg *arg)  
 
 CS_ArgHandler(cond_invalid)
 {
@@ -4086,27 +4086,23 @@ CS_ArgHandler(none)
 	return true;
 }
 
-#define CS_ENTRY(Id, Handler, ...) [Id] = { .handler = Handler, ##__VA_ARGS__ },  
-static const struct cs_cond_arg_entry cs_cond_cmd2arg_handler[] = {  
-	CS_TABLE_CONDITIONS(CS_ENTRY)  
-	CS_TABLE_CONDITIONS_PATH_ATTRIBUTES(CS_ENTRY)
-};  
-#undef CS_ENTRY
-
-// Also handles CS_PATH_ATTRIBUTE_START+ conditions
-static bool cs_cond2arg(const u8 cmd, const union cs_condition_element **condp,  // was cs_conditions_index
+#define CS_ENTRY(Id, Handler, ...) 						\
+	case Id: { 												\
+		const union cs_cond_arg_extra e = { __VA_ARGS__ };	\
+		return Handler(&e, condp, r, arg); 					\
+	}														\
+  
+static bool cs_cond2arg(const u8 cmd, const union cs_condition_element **condp,  
 			 struct cs_request_info *r, struct cs_cond_arg *arg)  
 {  
-	/* Check bounds - table isn't explictly sized */
-	if (cmd >= ARRAY_SIZE(cs_cond_cmd2arg_handler))
-		return false;
-	
-	const struct cs_cond_arg_entry *e = &cs_cond_cmd2arg_handler[cmd];  
-
-	if (!e->handler)  
+	switch (cmd) {  
+	CS_TABLE_CONDITIONS(CS_ENTRY)  
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTES(CS_ENTRY)  
+	default:  
 		return false;  
-	return e->handler(&e->extra, condp, r, arg);  
-}
+	}  
+}  
+#undef CS_ENTRY
 
 /**
  * cs_condition - Check condition part.

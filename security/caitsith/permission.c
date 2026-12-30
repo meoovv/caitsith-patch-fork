@@ -162,7 +162,7 @@ static int cs_open_exec_permission(struct dentry *dentry,
 				   struct vfsmount *mnt);
 #endif
 
-// FIXME: build will fail for 6 kernels bc LSM_HOOKS_INIT type mismatch, should we remove consts ?
+// XXX: build will fail for 6 kernels with LSM_HOOKS_INIT type mismatch cause of the "const"
 static int cs_mmap_backing_file_permission(const struct vm_area_struct *vma, const struct file *backing_file, const struct file *user_file);
 static int cs_mmap_file_permission(const struct file *file, unsigned long prot, unsigned long flags);
 static int cs_file_mprotect_permission(const struct vm_area_struct *vma, const unsigned long reqprot __always_unused, const unsigned long prot);
@@ -290,6 +290,8 @@ static int cs_getattr_permission(struct vfsmount *mnt, struct dentry *dentry);
 static int cs_try_alt_exec(struct cs_request_info *r);
 static void cs_unescape(unsigned char *dest);
 #endif
+
+static bool cs_cond2arg(const u8 cmd, const union cs_condition_element **condp, struct cs_request_info *r, struct cs_cond_arg *arg);
 
 /***** SECTION4: Standalone functions section *****/
 
@@ -3798,346 +3800,312 @@ void cs_populate_patharg(struct cs_request_info *r, const bool first)
 		r->param.s[!first] = buf;
 }
 
-/**
- * cs_cond2arg - Assign values to condition variables.
- *
- * @arg:   Pointer to "struct cs_cond_arg".
- * @cmd:   One of values in "enum cs_conditions_index".
- * @condp: Pointer to "union cs_condition_element *".
- * @r:     Pointer to "struct cs_request_info".
- *
- * Returns true on success, false otherwise.
- *
- * This function should not fail. But it can fail if (for example) out of
- * memory has occurred while calculating cs_populate_patharg() or
- * cs_get_exename().
- */
-static bool cs_cond2arg(struct cs_cond_arg *arg,
-			const enum cs_conditions_index cmd,
-			const union cs_condition_element **condp,
-			struct cs_request_info *r)
+#define CS_ArgHandler(name) static bool cs_cond2arg_handler_##name(const union cs_cond_arg_extra *unused __always_unused, const union cs_condition_element **condp, struct cs_request_info *r, struct cs_cond_arg *arg)  
+#define CS_ArgHandlerExtra(name) static bool cs_cond2arg_handler_##name(const union cs_cond_arg_extra *extra, const union cs_condition_element **condp, struct cs_request_info *r, struct cs_cond_arg *arg)  
+
+CS_ArgHandler(cond_invalid)
 {
-	struct cs_mini_stat *stat;
-	u64 value;
-	const struct linux_binprm *bprm = r->bprm;
-	const struct cs_request_param *param = &r->param;
+	return false;
+}
 
-	arg->type = CS_ARG_TYPE_NUMBER;
-	switch (cmd) {
-	case CS_SELF_UID:
-		value = from_kuid(&init_user_ns, current_uid());
-		break;
-	case CS_SELF_EUID:
-		value = from_kuid(&init_user_ns, current_euid());
-		break;
-	case CS_SELF_SUID:
-		value = from_kuid(&init_user_ns, current_suid());
-		break;
-	case CS_SELF_FSUID:
-		value = from_kuid(&init_user_ns, current_fsuid());
-		break;
-	case CS_SELF_GID:
-		value = from_kgid(&init_user_ns, current_gid());
-		break;
-	case CS_SELF_EGID:
-		value = from_kgid(&init_user_ns, current_egid());
-		break;
-	case CS_SELF_SGID:
-		value = from_kgid(&init_user_ns, current_sgid());
-		break;
-	case CS_SELF_FSGID:
-		value = from_kgid(&init_user_ns, current_fsgid());
-		break;
-	case CS_SELF_PID:
-		value = cs_sys_getpid();
-		break;
-	case CS_SELF_PPID:
-		value = cs_sys_getppid();
-		break;
-	case CS_MEMTARG_STACK:
-		value = CS_MEMORY_STACK;
-		break;
-	case CS_MEMTARG_HEAP:
-		value = CS_MEMORY_HEAP;
-		break;
-	case CS_MEMTARG_OTHER:
-		value = CS_MEMORY_OTHER;
-		break;
-	case CS_MEMTARG_OTHER_COW:
-		value = CS_MEMORY_OTHER_COW;
-		break;
-	case CS_OBJ_IS_SOCKET:
-		value = S_IFSOCK;
-		break;
-	case CS_OBJ_IS_SYMLINK:
-		value = S_IFLNK;
-		break;
-	case CS_OBJ_IS_FILE:
-		value = S_IFREG;
-		break;
-	case CS_OBJ_IS_BLOCK_DEV:
-		value = S_IFBLK;
-		break;
-	case CS_OBJ_IS_DIRECTORY:
-		value = S_IFDIR;
-		break;
-	case CS_OBJ_IS_CHAR_DEV:
-		value = S_IFCHR;
-		break;
-	case CS_OBJ_IS_FIFO:
-		value = S_IFIFO;
-		break;
-	case CS_EXEC_ARGC:
-		if (!bprm)
-			return false;
-		value = bprm->argc;
-		break;
-	case CS_EXEC_ENVC:
-		if (!bprm)
-			return false;
-		value = bprm->envc;
-		break;
-	case CS_TASK_TYPE:
-		value = ((u8) cs_current_flags()) &
-			CS_TASK_IS_EXECUTE_HANDLER;
-		break;
-	case CS_TASK_EXECUTE_HANDLER:
-		value = CS_TASK_IS_EXECUTE_HANDLER;
-		break;
-	case CS_ARGV_ENTRY:
-	case CS_IMM_NUMBER_ENTRY1:
-		value = (*condp)->value;
-		(*condp)++;
-		break;
-	case CS_IMM_KEY_ENTRY: 
-	{
-		const u8 right_key_cmd = (*condp)->value;
-		(*condp)++;
-		return cs_cond2arg(arg, right_key_cmd, condp, r);
-	}
-	case CS_COND_NARG0:
-		value = param->i[0];
-		break;
-	case CS_COND_NARG1:
-		value = param->i[1];
-		break;
-	case CS_COND_NARG2:
-		value = param->i[2];
-		break;
-	case CS_HANDLER_PATH:
-	case CS_TRANSIT_DOMAIN:
-	case CS_TRANSIT_DOMAIN_ATTR:
-	case CS_SELF_DOMAIN_ATTR:
-	case CS_COND_IPARG:
-		/* Values are loaded by caller. Just return a dummy. */
-		arg->type = CS_ARG_TYPE_NONE;
-		value = 0;
-		break;
+CS_ArgHandlerExtra(self_uid)
+{
+	kuid_t id;
+	switch (extra->num_long) {		// XXX could be num_short?
+	case CS_SELF_UID:   id = current_uid(); break;
+	case CS_SELF_EUID:  id = current_euid(); break;
+	case CS_SELF_SUID:  id = current_suid(); break;
+	case CS_SELF_FSUID: id = current_fsuid(); break;
 	default:
-		goto not_single_value;
-	}
-	arg->value[0] = value;
-	arg->value[1] = value;
-	return true;
-not_single_value:
-	if (cmd == CS_IMM_NUMBER_ENTRY2) {
-		arg->value[0] = (*condp)->value;
-		(*condp)++;
-		arg->value[1] = (*condp)->value;
-		(*condp)++;
-		return true;
-	}
-
-	switch (cmd) {
-	case CS_COND_SARG0:
-		if (!r->param.s[0])
-			cs_populate_patharg(r, true);
-		arg->name = r->param.s[0];
-		break;
-	case CS_COND_SARG1:
-		if (!r->param.s[1])
-			cs_populate_patharg(r, false);
-		arg->name = r->param.s[1];
-		break;
-	case CS_COND_SARG2:
-		arg->name = r->param.s[2];
-		break;
-	case CS_COND_SARG3:
-		arg->name = r->param.s[3];
-		break;
-	case CS_ENVP_ENTRY:
-	case CS_IMM_NAME_ENTRY:
-	 CS_PATH_XATTR_ENTRIES:
-		arg->name = (*condp)->path;
-		(*condp)++;
-		break;
-	case CS_SELF_EXE:
-		if (!r->exename.name) {
-			cs_get_exename(&r->exename);
-			/* Set OOM flag if failed. */
-			if (!r->exename.name)
-				r->failed_by_oom = true;
-		}
-		arg->name = &r->exename;
-		break;
-	case CS_COND_DOMAIN:
-		arg->name = r->param.s[0];
-		break;
-	case CS_SELF_DOMAIN:
-		arg->name = cs_current_domain()->domainname;
-		break;
-	default:
-		goto not_single_name;
-	}
-	
-	if (!arg->name)
 		return false;
+	}
+
+	const unsigned long v = from_kuid(&init_user_ns, id);
+	arg->value[0] = v;
+	arg->value[1] = v;
+	arg->type = CS_ARG_TYPE_NUMBER;
+	return true;
+}
+
+CS_ArgHandlerExtra(self_gid)
+{
+	kgid_t id;
+	switch (extra->num_long) {
+	case CS_SELF_GID:   id = current_gid(); break;
+	case CS_SELF_EGID:  id = current_egid(); break;
+	case CS_SELF_SGID:  id = current_sgid(); break;
+	case CS_SELF_FSGID: id = current_fsgid(); break;
+	default:
+		return false;
+	}
+
+	const unsigned long v = from_kgid(&init_user_ns, id);
+	arg->value[0] = v;
+	arg->value[1] = v;
+	arg->type = CS_ARG_TYPE_NUMBER;
+	return true;
+}
+
+CS_ArgHandlerExtra(self_pid)
+{
+	unsigned long v;
+	switch (extra->num_long) {
+	case CS_SELF_PID:  v = cs_sys_getpid(); break;
+	case CS_SELF_PPID: v = cs_sys_getppid(); break;
+	default:
+		return false;
+	}
+
+	arg->value[0] = v;
+	arg->value[1] = v;
+	arg->type = CS_ARG_TYPE_NUMBER;
+	return true;
+}
+
+CS_ArgHandler(self_domain)
+{
+	arg->name = cs_current_domain()->domainname;
 	arg->type = CS_ARG_TYPE_NAME;
-	return true;
-not_single_name:
-	if (cmd == CS_IMM_GROUP) {
-		arg->type = CS_ARG_TYPE_GROUP;
-		arg->group = (*condp)->group;
-		(*condp)++;
-		return true;
-	}
-#ifdef CONFIG_CAITSITH_NETWORK
-	if (cmd == CS_IMM_IPV4ADDR_ENTRY1) {
-		arg->type = CS_ARG_TYPE_IPV4ADDR;
-		memmove(&arg->ip[0], &(*condp)->ip, 4);
-		memmove(&arg->ip[1], &(*condp)->ip, 4);
-		(*condp)++;
-		return true;
-	}
-	if (cmd == CS_IMM_IPV4ADDR_ENTRY2) {
-		arg->type = CS_ARG_TYPE_IPV4ADDR;
-		memmove(&arg->ip[0], &(*condp)->ip, 4);
-		(*condp)++;
-		memmove(&arg->ip[1], &(*condp)->ip, 4);
-		(*condp)++;
-		return true;
-	}
-	if (cmd == CS_IMM_IPV6ADDR_ENTRY1) {
-		arg->type = CS_ARG_TYPE_IPV6ADDR;
-		memmove(&arg->ip[0], &(*condp)->ip, 16);
-		memmove(&arg->ip[1], &(*condp)->ip, 16);
-		*condp = (void *)
-			(((u8 *) *condp) + sizeof(struct in6_addr));
-		return true;
-	}
-	if (cmd == CS_IMM_IPV6ADDR_ENTRY2) {
-		arg->type = CS_ARG_TYPE_IPV6ADDR;
-		memmove(&arg->ip[0], &(*condp)->ip, 16);
-		*condp = (void *)
-			(((u8 *) *condp) + sizeof(struct in6_addr));
-		memmove(&arg->ip[1], &(*condp)->ip, 16);
-		*condp = (void *)
-			(((u8 *) *condp) + sizeof(struct in6_addr));
-		return true;
-	}
-#endif
-	switch (cmd) {
-	case CS_MODE_SETUID:
-		value = S_ISUID;
-		break;
-	case CS_MODE_SETGID:
-		value = S_ISGID;
-		break;
-	case CS_MODE_STICKY:
-		value = S_ISVTX;
-		break;
-	case CS_MODE_OWNER_READ:
-		value = S_IRUSR;
-		break;
-	case CS_MODE_OWNER_WRITE:
-		value = S_IWUSR;
-		break;
-	case CS_MODE_OWNER_EXECUTE:
-		value = S_IXUSR;
-		break;
-	case CS_MODE_GROUP_READ:
-		value = S_IRGRP;
-		break;
-	case CS_MODE_GROUP_WRITE:
-		value = S_IWGRP;
-		break;
-	case CS_MODE_GROUP_EXECUTE:
-		value = S_IXGRP;
-		break;
-	case CS_MODE_OTHERS_READ:
-		value = S_IROTH;
-		break;
-	case CS_MODE_OTHERS_WRITE:
-		value = S_IWOTH;
-		break;
-	case CS_MODE_OTHERS_EXECUTE:
-		value = S_IXOTH;
-		break;
-	case CS_MEMPROT_READ:
-		value = PROT_READ;
-		break;
-	case CS_MEMPROT_WRITE:
-		value = PROT_WRITE;
-		break;
-	case CS_MEMPROT_EXEC:
-		value = PROT_EXEC;
-		break;
-	default:
-		goto not_bitop;
-	}
-	arg->type = CS_ARG_TYPE_BITOP;
-	arg->value[0] = value;
-	return true;
-not_bitop:
-	const unsigned int cmd_path_attribute = cmd - CS_PATH_ATTRIBUTE_START;
+	return arg->name ? true : false;
+}
 
+CS_ArgHandler(self_exe)
+{  
+	if (!r->exename.name) {  
+		cs_get_exename(&r->exename);  
+		/* Set OOM flag if failed. */
+		if (!r->exename.name)  
+			r->failed_by_oom = true;  
+	}  
+	arg->name = &r->exename;  
+	arg->type = CS_ARG_TYPE_NAME;  
+	return arg->name->name ? true : false;  
+}
+
+CS_ArgHandlerExtra(sarg)
+{  
+	/* We only call populate_path() for SARG0-1, with "true" for 0 and "false" for 1 */
+	if (extra->num_short < 2 && !r->param.s[extra->num_short])
+		cs_populate_patharg(r, extra->num_short == 0);
+	arg->name = r->param.s[extra->num_short];
+	arg->type = CS_ARG_TYPE_NAME;  
+	return arg->name ? true : false;
+}  
+
+CS_ArgHandler(cond_domain)
+{
+	arg->name = r->param.s[0];
+	arg->type = CS_ARG_TYPE_NAME;  
+	return arg->name ? true : false;
+}
+
+CS_ArgHandlerExtra(narg)
+{  
+	const unsigned long v = r->param.i[extra->num_short];  
+  
+	arg->value[0] = v;  
+	arg->value[1] = v;  
+	arg->type = CS_ARG_TYPE_NUMBER;  
+	return true;  
+}
+
+CS_ArgHandlerExtra(bitop)
+{  
+	arg->type = CS_ARG_TYPE_BITOP;  
+	arg->value[0] = extra->num_long;
+	return true;  
+}
+
+CS_ArgHandlerExtra(num_const)
+{  
+	arg->type = CS_ARG_TYPE_NUMBER;  
+	arg->value[0] = extra->num_long;
+	arg->value[1] = extra->num_long;
+	return true;  
+}
+
+CS_ArgHandler(task_type)
+{  
+	const unsigned long v = ((u8) cs_current_flags()) & CS_TASK_IS_EXECUTE_HANDLER;  
+  
+	arg->value[0] = v;  
+	arg->value[1] = v;  
+	arg->type = CS_ARG_TYPE_NUMBER;  
+	return true;  
+}
+
+CS_ArgHandler(exec_argc)
+{
+	const struct linux_binprm *bprm = r->bprm;
+	if (!bprm)
+		return false;
+	const unsigned long v = bprm->argc;
+
+	arg->value[0] = v;  
+	arg->value[1] = v;  
 	arg->type = CS_ARG_TYPE_NUMBER;
-	if (!r->obj.path[0].dentry && !r->obj.path[1].dentry)
-		return false;
-	cs_get_attributes(r);
-	
-	value = cmd_path_attribute >> 4;
-	if (value >= CS_MAX_PATH_STAT) /* Guard against out-of-bounds slot XXX correct ? */
-		return false;
-	stat = &r->obj.stat[value];
-
-	switch (cmd_path_attribute & 0xF) {
-	case CS_PATH_ATTRIBUTE_UID:
-		value = from_kuid(&init_user_ns, stat->uid);
-		break;
-	case CS_PATH_ATTRIBUTE_GID:
-		value = from_kgid(&init_user_ns, stat->gid);
-		break;
-	case CS_PATH_ATTRIBUTE_INO:
-		value = stat->ino;
-		break;
-	case CS_PATH_ATTRIBUTE_MAJOR:
-		value = MAJOR(stat->dev);
-		break;
-	case CS_PATH_ATTRIBUTE_MINOR:
-		value = MINOR(stat->dev);
-		break;
-	case CS_PATH_ATTRIBUTE_TYPE:
-		value = stat->mode & S_IFMT;
-		break;
-	case CS_PATH_ATTRIBUTE_DEV_MAJOR:
-		value = MAJOR(stat->rdev);
-		break;
-	case CS_PATH_ATTRIBUTE_DEV_MINOR:
-		value = MINOR(stat->rdev);
-		break;
-	case CS_PATH_ATTRIBUTE_PERM:
-		value = stat->mode & S_IALLUGO;
-		break;
-	case CS_PATH_ATTRIBUTE_FSMAGIC:
-		value = stat->fsmagic;
-		break;
-	default:
-		return false;
-	}
-	arg->value[0] = value;
-	arg->value[1] = value;
 	return true;
+}
+
+
+CS_ArgHandler(exec_envc)
+{
+	const struct linux_binprm *bprm = r->bprm;
+	if (!bprm)
+		return false;
+	const unsigned long v = bprm->envc;
+
+	arg->value[0] = v;  
+	arg->value[1] = v;  
+	arg->type = CS_ARG_TYPE_NUMBER;
+	return true;
+}
+
+CS_ArgHandler(use_condp_num)
+{
+	const unsigned long v = (*condp)->value;
+	(*condp)++;
+	arg->value[0] = v;  
+	arg->value[1] = v;  
+	arg->type = CS_ARG_TYPE_NUMBER;
+	return true;
+}
+
+CS_ArgHandler(imm_2number)
+{
+	arg->value[0] = (*condp)->value;
+	(*condp)++;
+	arg->value[1] = (*condp)->value;
+	(*condp)++;
+	arg->type = CS_ARG_TYPE_NUMBER;
+	return true;
+}
+
+CS_ArgHandler(key2key)
+{
+	const unsigned long right_key_cmd = (*condp)->value;
+	(*condp)++;
+	return cs_cond2arg(right_key_cmd, condp, r, arg);
+}
+
+CS_ArgHandler(use_condp_name)
+{
+	arg->name = (*condp)->path;
+	(*condp)++;
+	arg->type = CS_ARG_TYPE_NAME;
+	return arg->name ? true : false; // XXX Can this ever be NULL? what about others 
+}
+
+CS_ArgHandler(use_condp_group)
+{
+	arg->group = (*condp)->group;
+	(*condp)++;
+	arg->type = CS_ARG_TYPE_GROUP;
+	return true;
+}
+
+CS_ArgHandlerExtra(path_attr_stat)  
+{  
+	const struct cs_mini_stat *stat;  
+	unsigned long value;  
+  
+	if (!r->obj.path[0].dentry && !r->obj.path[1].dentry)  
+		return false;  
+	cs_get_attributes(r);  
+	stat = &r->obj.stat[extra->path_attr.slot];  
+	switch (extra->path_attr.attr) {  
+	case CS_PATH_ATTRIBUTE_UID:  
+		value = from_kuid(&init_user_ns, stat->uid);  
+		break;  
+	case CS_PATH_ATTRIBUTE_GID:  
+		value = from_kgid(&init_user_ns, stat->gid);  
+		break;  
+	case CS_PATH_ATTRIBUTE_INO:  
+		value = stat->ino;  
+		break;  
+	case CS_PATH_ATTRIBUTE_TYPE:  
+		value = stat->mode & S_IFMT;  
+		break;  
+	case CS_PATH_ATTRIBUTE_MAJOR:  
+		value = MAJOR(stat->dev);  
+		break;  
+	case CS_PATH_ATTRIBUTE_MINOR:  
+		value = MINOR(stat->dev);  
+		break;  
+	case CS_PATH_ATTRIBUTE_PERM:  
+		value = stat->mode & S_IALLUGO;  
+		break;  
+	case CS_PATH_ATTRIBUTE_DEV_MAJOR:  
+		value = MAJOR(stat->rdev);  
+		break;  
+	case CS_PATH_ATTRIBUTE_DEV_MINOR:  
+		value = MINOR(stat->rdev);  
+		break;  
+	case CS_PATH_ATTRIBUTE_FSMAGIC:  
+		value = stat->fsmagic;  
+		break;  
+	default:  
+		return false;  
+	}  
+	arg->type = CS_ARG_TYPE_NUMBER;  
+	arg->value[0] = value;  
+	arg->value[1] = value;  
+	return true;  
+}
+
+#ifdef CONFIG_CAITSITH_NETWORK  
+CS_ArgHandlerExtra(ip4)  
+{  
+	arg->type = CS_ARG_TYPE_IPV4ADDR;  
+	memmove(&arg->ip[0], &(*condp)->ip, 4);  
+	if (extra->num_short == 2)
+		(*condp)++;  
+	memmove(&arg->ip[1], &(*condp)->ip, 4);  
+	(*condp)++;  
+	return true;  
+}  
+  
+CS_ArgHandlerExtra(ip6)  
+{  
+	arg->type = CS_ARG_TYPE_IPV6ADDR;  
+	memmove(&arg->ip[0], &(*condp)->ip, 16);  
+	if (extra->num_short == 2)
+		*condp = (void *)(((u8 *) *condp) + sizeof(struct in6_addr));  
+	memmove(&arg->ip[1], &(*condp)->ip, 16);  
+	*condp = (void *)(((u8 *) *condp) + sizeof(struct in6_addr));  
+	return true;  
+}  
+#endif
+
+CS_ArgHandler(none)
+{
+	/* Values are loaded by caller. Just return a dummy. */
+	arg->type = CS_ARG_TYPE_NONE;
+	arg->value[0] = 0;
+	arg->value[1] = 0;
+	return true;
+}
+
+#define CS_ENTRY(Id, Handler, ...) [Id] = { .handler = Handler, ##__VA_ARGS__ },  
+static const struct cs_cond_arg_entry cs_cond_cmd2arg_handler[] = {  
+	CS_TABLE_CONDITIONS(CS_ENTRY)  
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTES(CS_ENTRY)
+};  
+#undef CS_ENTRY
+
+// Also handles CS_PATH_ATTRIBUTE_START+ conditions
+static bool cs_cond2arg(const u8 cmd, const union cs_condition_element **condp,  // was cs_conditions_index
+			 struct cs_request_info *r, struct cs_cond_arg *arg)  
+{  
+	/* Check bounds - table isn't explictly sized */
+	if (cmd >= ARRAY_SIZE(cs_cond_cmd2arg_handler))
+		return false;
+	
+	const struct cs_cond_arg_entry *e = &cs_cond_cmd2arg_handler[cmd];  
+
+	if (!e->handler)  
+		return false;  
+	return e->handler(&e->extra, condp, r, arg);  
 }
 
 /**
@@ -4167,8 +4135,8 @@ static bool cs_condition(struct cs_request_info *r,
 
 		condp++;
 		condp += 2; /* left_name, right_name - writeback-only operands */
-		if (!cs_cond2arg(&left, left_op, &condp, r) ||
-		    !cs_cond2arg(&right, right_op, &condp, r))
+		if (!cs_cond2arg(left_op, &condp, r, &left) ||
+		    !cs_cond2arg(right_op, &condp, r, &right))
 			/*
 			 * Something wrong (e.g. out of memory or invalid
 			 * argument) occurred. We can't check permission.

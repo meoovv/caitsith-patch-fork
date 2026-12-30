@@ -7,7 +7,7 @@
  */
 // TODO refactor macros and xattr methods
 // TODO: change macros to CamelCase
-// TODO: review data groups
+// TODO: fix Policy Changed stat
 #include "internal.h"
 
 /***** SECTION1: Constants definition *****/

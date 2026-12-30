@@ -254,96 +254,147 @@ enum cs_path_attribute_index {
 	CS_MAX_PATH_ATTRIBUTE
 };
 
-/* Index numbers for "struct cs_condition". */
-enum cs_conditions_index {
-	/* 0 */
-	CS_INVALID_CONDITION = 0, /* Needs to be 0 for zero-initialization to affect parsers properly */
-	CS_SELF_UID,             /* current_uid()   */
-	CS_SELF_EUID,            /* current_euid()  */
-	CS_SELF_SUID,            /* current_suid()  */
-	CS_SELF_FSUID,           /* current_fsuid() */
-	CS_SELF_GID,             /* current_gid()   */
-	CS_SELF_EGID,            /* current_egid()  */
-	CS_SELF_SGID,            /* current_sgid()  */
-	CS_SELF_FSGID,           /* current_fsgid() */
-	CS_SELF_PID,             /* sys_getpid()   */
-	/* 10 */
-	CS_SELF_PPID,            /* sys_getppid()  */
-	CS_TASK_TYPE,            /*
-				  * ((u8) task->cs_flags) &
-				  *  CS_TASK_IS_EXECUTE_HANDLER
-				  */
-	CS_SELF_DOMAIN,
-	CS_SELF_DOMAIN_ATTR,
-	CS_SELF_EXE,
-	CS_EXEC_ARGC,            /* "struct linux_binprm *"->argc */
-	CS_EXEC_ENVC,            /* "struct linux_binprm *"->envc */
-	CS_OBJ_IS_SOCKET,        /* S_IFSOCK */
-	CS_OBJ_IS_SYMLINK,       /* S_IFLNK */
-	CS_OBJ_IS_FILE,          /* S_IFREG */
-	/* 20 */
-	CS_OBJ_IS_BLOCK_DEV,     /* S_IFBLK */
-	CS_OBJ_IS_DIRECTORY,     /* S_IFDIR */
-	CS_OBJ_IS_CHAR_DEV,      /* S_IFCHR */
-	CS_OBJ_IS_FIFO,          /* S_IFIFO */
-	CS_MODE_SETUID,          /* S_ISUID */
-	CS_MODE_SETGID,          /* S_ISGID */
-	CS_MODE_STICKY,          /* S_ISVTX */
-	CS_MODE_OWNER_READ,      /* S_IRUSR */
-	CS_MODE_OWNER_WRITE,     /* S_IWUSR */
-	CS_MODE_OWNER_EXECUTE,   /* S_IXUSR */
-	/* 30 */
-	CS_MODE_GROUP_READ,      /* S_IRGRP */
-	CS_MODE_GROUP_WRITE,     /* S_IWGRP */
-	CS_MODE_GROUP_EXECUTE,   /* S_IXGRP */
-	CS_MODE_OTHERS_READ,     /* S_IROTH */
-	CS_MODE_OTHERS_WRITE,    /* S_IWOTH */
-	CS_MODE_OTHERS_EXECUTE,  /* S_IXOTH */
-	CS_MEMPROT_READ,
-	CS_MEMPROT_WRITE,
-	CS_MEMPROT_EXEC,
-	CS_MEMTARG_STACK,
-	CS_MEMTARG_HEAP,
-	CS_MEMTARG_OTHER,
-	CS_MEMTARG_OTHER_COW,
-	CS_TASK_EXECUTE_HANDLER, /* CS_TASK_IS_EXECUTE_HANDLER */
-	CS_HANDLER_PATH,
-	CS_TRANSIT_DOMAIN_ATTR,
-	CS_TRANSIT_DOMAIN,
-	/* 40 */
-	CS_COND_SARG0,
-	CS_COND_SARG1,
-	CS_COND_SARG2,
-	CS_COND_SARG3,
-	CS_COND_NARG0,
-	CS_COND_NARG1,
-	CS_COND_NARG2,
-	CS_COND_IPARG,
-	CS_COND_DOMAIN,
-	CS_IMM_GROUP,
-	/* 50 */
-	CS_IMM_KEY_ENTRY,
-	CS_IMM_NAME_ENTRY,
-	CS_IMM_NUMBER_ENTRY1,
-	CS_IMM_NUMBER_ENTRY2,
-#ifdef CONFIG_CAITSITH_NETWORK
-	CS_IMM_IPV4ADDR_ENTRY1,
-	CS_IMM_IPV4ADDR_ENTRY2,
-	CS_IMM_IPV6ADDR_ENTRY1,
-	CS_IMM_IPV6ADDR_ENTRY2,
-#endif
-	CS_ARGV_ENTRY,
-	CS_ENVP_ENTRY,	
-	CS_PATH_ATTRIBUTE_START = 192,
-	/* To shut GCC up */
+/* Forward-declaration from permission.c */
+struct cs_cond_arg;
+
+union cs_condition_element;
+
+/* Use __VA_ARGS__ so we can initialize structs there */
+#define Extra(...) .extra = { .__VA_ARGS__ }
+#define Handler(h) cs_cond2arg_handler_##h
+union cs_cond_arg_extra {  
+	u8 num_short;           	/* index into r->param.s[] */  
+			           			/* index into r->param.i[] */  
+			           			/* path-attribute index (pre-split) */  
+	unsigned long int num_long;
+	struct { u8 slot; u8 attr; } path_attr;
+};  
+  
+struct cs_cond_arg_entry {
+	bool (*handler)(const union cs_cond_arg_extra *extra,
+		   const union cs_condition_element **condp,
+		   struct cs_request_info *r,
+		   struct cs_cond_arg *arg);
+	union cs_cond_arg_extra extra;
+};
+
+#define CS_TABLE_CONDITIONS_PATH_ATTRIBUTE_STAT_ROW(a, slot, attr) \
+	a(CS_PATH_ATTRIBUTE_START + (slot) * 16 + CS_PATH_ATTRIBUTE_##attr, \
+	 Handler(path_attr_stat), Extra(path_attr = { (slot), CS_PATH_ATTRIBUTE_##attr }))  
+
+#define CS_TABLE_CONDITIONS_PATH_ATTRIBUTE_XATTR_ROW(a, slot) \
+	a(CS_PATH_ATTRIBUTE_START + (slot) * 16 + CS_PATH_ATTRIBUTE_XATTR, Handler(use_condp_name))
+
+  
+#define CS_TABLE_CONDITIONS_PATH_ATTRIBUTES_FOR_SLOT(a, slot) \
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTE_STAT_ROW(a, slot, UID)        	\
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTE_STAT_ROW(a, slot, GID)        	\
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTE_STAT_ROW(a, slot, INO)        	\
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTE_STAT_ROW(a, slot, TYPE)       	\
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTE_STAT_ROW(a, slot, MAJOR)      	\
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTE_STAT_ROW(a, slot, MINOR)      	\
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTE_STAT_ROW(a, slot, PERM)       	\
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTE_STAT_ROW(a, slot, DEV_MAJOR)  	\
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTE_STAT_ROW(a, slot, DEV_MINOR)  	\
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTE_STAT_ROW(a, slot, FSMAGIC)		\
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTE_XATTR_ROW(a, slot)
+
+#define CS_TABLE_CONDITIONS(a)											\
+	a(CS_INVALID_CONDITION, Handler(cond_invalid))						\
+	/* XXX: will cs_conditions_index fit num_short?	*/					\
+	a(CS_SELF_UID,    Handler(self_uid), Extra(num_long = CS_SELF_UID))	\
+	a(CS_SELF_EUID,   Handler(self_uid), Extra(num_long = CS_SELF_EUID))	\
+	a(CS_SELF_SUID,   Handler(self_uid), Extra(num_long = CS_SELF_SUID))	\
+	a(CS_SELF_FSUID,  Handler(self_uid), Extra(num_long = CS_SELF_FSUID))	\
+	a(CS_SELF_GID,    Handler(self_gid), Extra(num_long = CS_SELF_GID))		\
+	a(CS_SELF_EGID,   Handler(self_gid), Extra(num_long = CS_SELF_EGID))	\
+	a(CS_SELF_SGID,   Handler(self_gid), Extra(num_long = CS_SELF_SGID))	\
+	a(CS_SELF_FSGID,  Handler(self_gid), Extra(num_long = CS_SELF_FSGID))	\
+	a(CS_SELF_PID,   Handler(self_pid), Extra(num_long = CS_SELF_PID)) 		\
+	a(CS_SELF_PPID,  Handler(self_pid), Extra(num_long = CS_SELF_PPID)) 	\
+	a(CS_SELF_DOMAIN,    Handler(self_domain))								\
+	a(CS_SELF_DOMAIN_ATTR,     Handler(none))								\
+	a(CS_SELF_EXE,       Handler(self_exe))								\
+	/* string/number param slots: panumindex into r->param */			\
+	a(CS_COND_SARG0,  Handler(sarg), Extra(num_short = 0))				\
+	a(CS_COND_SARG1,  Handler(sarg), Extra(num_short = 1))				\
+	a(CS_COND_SARG2,  Handler(sarg), Extra(num_short = 2))				\
+	a(CS_COND_SARG3,  Handler(sarg), Extra(num_short = 3))				\
+	a(CS_COND_NARG0,  Handler(narg), Extra(num_short = 0))				\
+	a(CS_COND_NARG1,  Handler(narg), Extra(num_short = 1))				\
+	a(CS_COND_NARG2,  Handler(narg), Extra(num_short = 2))				\
+	/* path object-type constants (plain NUMBER, not bitop) */				\
+	a(CS_OBJ_IS_SOCKET,    Handler(num_const), Extra(num_long = S_IFSOCK))	\
+	a(CS_OBJ_IS_SYMLINK,   Handler(num_const), Extra(num_long = S_IFLNK))		\
+	a(CS_OBJ_IS_FILE,      Handler(num_const), Extra(num_long = S_IFREG))		\
+	a(CS_OBJ_IS_BLOCK_DEV, Handler(num_const), Extra(num_long = S_IFBLK))		\
+	a(CS_OBJ_IS_DIRECTORY, Handler(num_const), Extra(num_long = S_IFDIR))		\
+	a(CS_OBJ_IS_CHAR_DEV,  Handler(num_const), Extra(num_long = S_IFCHR))		\
+	a(CS_OBJ_IS_FIFO,      Handler(num_const), Extra(num_long = S_IFIFO))		\
+	/**/																	\
+	a(CS_MODE_SETUID,         Handler(bitop), Extra(num_long = S_ISUID))	\
+	a(CS_MODE_SETGID,         Handler(bitop), Extra(num_long = S_ISGID))	\
+	a(CS_MODE_STICKY,         Handler(bitop), Extra(num_long = S_ISVTX))	\
+	a(CS_MODE_OWNER_READ,     Handler(bitop), Extra(num_long = S_IRUSR))	\
+	a(CS_MODE_OWNER_WRITE,    Handler(bitop), Extra(num_long = S_IWUSR))	\
+	a(CS_MODE_OWNER_EXECUTE,  Handler(bitop), Extra(num_long = S_IXUSR))	\
+	a(CS_MODE_GROUP_READ,     Handler(bitop), Extra(num_long = S_IRGRP))	\
+	a(CS_MODE_GROUP_WRITE,    Handler(bitop), Extra(num_long = S_IWGRP))	\
+	a(CS_MODE_GROUP_EXECUTE,  Handler(bitop), Extra(num_long = S_IXGRP))	\
+	a(CS_MODE_OTHERS_READ,    Handler(bitop), Extra(num_long = S_IROTH))	\
+	a(CS_MODE_OTHERS_WRITE,   Handler(bitop), Extra(num_long = S_IWOTH))	\
+	a(CS_MODE_OTHERS_EXECUTE, Handler(bitop), Extra(num_long = S_IXOTH))	\
+	/* */																\
+	a(CS_MEMPROT_READ,  Handler(bitop), Extra(num_long = PROT_READ))  	\
+	a(CS_MEMPROT_WRITE, Handler(bitop), Extra(num_long = PROT_WRITE)) 	\
+	a(CS_MEMPROT_EXEC,  Handler(bitop), Extra(num_long = PROT_EXEC))	\
+	a(CS_EXEC_ARGC, Handler(exec_argc)) 								\
+	a(CS_EXEC_ENVC, Handler(exec_envc)) 								\
+	/* stream-consuming immediates */					\
+	a(CS_IMM_GROUP,        Handler(use_condp_group))	\
+	a(CS_IMM_NAME_ENTRY,   Handler(use_condp_name))		\
+	a(CS_IMM_NUMBER_ENTRY1, Handler(use_condp_num))		\
+	a(CS_IMM_NUMBER_ENTRY2, Handler(imm_2number))		\
+	a(CS_ARGV_ENTRY,       Handler(use_condp_num))		\
+	a(CS_ENVP_ENTRY,       Handler(use_condp_name))		\
+	a(CS_IMM_KEY_ENTRY,    Handler(key2key))				\
+	IF_KCONFIG_ENABLED(CONFIG_CAITSITH_NETWORK,			\
+		a(CS_IMM_IPV4ADDR_ENTRY1, Handler(ip4), Extra(num_short = 1))		\
+		a(CS_IMM_IPV4ADDR_ENTRY2, Handler(ip4), Extra(num_short = 2))		\
+		a(CS_IMM_IPV6ADDR_ENTRY1, Handler(ip6), Extra(num_short = 1))		\
+		a(CS_IMM_IPV6ADDR_ENTRY2, Handler(ip6), Extra(num_short = 2))		\
+	)																		\
+	/* one-off semantics: payload unused, still goes through the table */						\
+	a(CS_TASK_EXECUTE_HANDLER, Handler(num_const), Extra(num_long = CS_TASK_IS_EXECUTE_HANDLER)) \
+	a(CS_TASK_TYPE, Handler(task_type))															\
+	a(CS_COND_DOMAIN,    Handler(cond_domain))													\
+	a(CS_HANDLER_PATH,     Handler(none))														\
+	a(CS_TRANSIT_DOMAIN,     Handler(none))														\
+	a(CS_TRANSIT_DOMAIN_ATTR,  Handler(none))													\
+	a(CS_COND_IPARG,     Handler(none))															\
+
+#define CS_TABLE_CONDITIONS_PATH_ATTRIBUTES(a) \
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTES_FOR_SLOT(a, 0) 				\
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTES_FOR_SLOT(a, 1) 				\
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTES_FOR_SLOT(a, 2) 				\
+	CS_TABLE_CONDITIONS_PATH_ATTRIBUTES_FOR_SLOT(a, 3) 				\
+
+
+
+
+enum cs_conditions_index {  
+#define CS_ENTRY(id, handler, ...) id,  
+	CS_TABLE_CONDITIONS(CS_ENTRY)  
+#undef CS_ENTRY  
+	CS_PATH_ATTRIBUTE_START = 192,  
 	CS_XATTR_PATH1        = CS_PATH_ATTRIBUTE_START + CS_PATH_ATTRIBUTE_XATTR,  
 	CS_XATTR_PATH1_PARENT = CS_PATH_ATTRIBUTE_START + 16 + CS_PATH_ATTRIBUTE_XATTR,  
 	CS_XATTR_PATH2        = CS_PATH_ATTRIBUTE_START + 32 + CS_PATH_ATTRIBUTE_XATTR,  
-	CS_XATTR_PATH2_PARENT = CS_PATH_ATTRIBUTE_START + 48 + CS_PATH_ATTRIBUTE_XATTR,
+	CS_XATTR_PATH2_PARENT = CS_PATH_ATTRIBUTE_START + 48 + CS_PATH_ATTRIBUTE_XATTR,  
+	CS_PATH_ATTRIBUTE_END = 255  
+} __packed;  
 
-	CS_PATH_ATTRIBUTE_END = 255
-};
-
+// TODO git rid 
 #define CS_PATH_XATTR_ENTRIES \
 	case CS_PATH_ATTRIBUTE_START + CS_PATH_ATTRIBUTE_XATTR:		\
 	case CS_PATH_ATTRIBUTE_START + 16 + CS_PATH_ATTRIBUTE_XATTR:	\
@@ -571,7 +622,6 @@ enum cs_special_mount {
 	CS_MAX_SPECIAL_MOUNT
 } __packed;
 
-/* XXX is __packed useful for enums ? */
 enum cs_memory_types {
 	CS_MEMORY_NONE = 0,
 	CS_MEMORY_STACK,
@@ -579,7 +629,7 @@ enum cs_memory_types {
 	CS_MEMORY_OTHER,
 	CS_MEMORY_OTHER_COW,
 	CS_MAX_MEMORY_TYPE
-} __packed;
+};
 
 
 /* Index numbers for type of numeric values. */
